@@ -99,3 +99,32 @@ export function avatarColor(seed) {
   for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0
   return AVATAR_COLORS[h % AVATAR_COLORS.length]
 }
+
+/* ---------------- 不带时区的纯日期（课次 date、学期起止） ---------------- */
+
+/**
+ * `yyyy-MM-dd` 是不带时区的日期，直接显示，**不要**再走 new Date() 换算：
+ * new Date('2026-12-02') 按 UTC 零点解析，西半球会显示成前一天。
+ */
+export function plainDate(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s || '')
+  return m ? `${m[1]}-${m[2]}-${m[3]}` : '—'
+}
+
+/** 纯日期 → 本地零点的 Date（只用于算星期、比较先后） */
+export function plainDateObj(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s || '')
+  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null
+}
+
+/** 今天的本地纯日期 yyyy-MM-dd */
+export function todayPlain(d = new Date()) {
+  return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`
+}
+
+/** 纯日期的「12月2日 周三」 */
+export function plainDateCn(s) {
+  const d = plainDateObj(s)
+  if (!d) return '—'
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${fmtWeekday(d)}`
+}

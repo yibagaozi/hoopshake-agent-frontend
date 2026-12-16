@@ -15,6 +15,19 @@ export const lessonApi = {
   previewEnroll: (lessonId, students) =>
     http.post(`/api/teacher/lessons/${lessonId}/enrollments/preview`, { students }),
   live: (lessonId) => http.get(`/api/teacher/lessons/${lessonId}/live`),
+  /* ---------- 周期课（增量包 B） ---------- */
+  /** 新建周期课时的学期下拉 */
+  terms: () => http.get('/api/teacher/terms'),
+  /** 课次日历 */
+  occurrences: (lessonId) => http.get(`/api/teacher/lessons/${lessonId}/occurrences`),
+  /** 补课：{date: yyyy-MM-dd, startTime: HH:mm, note} */
+  addOccurrence: (lessonId, payload) =>
+    http.post(`/api/teacher/lessons/${lessonId}/occurrences`, payload),
+  /** 取消课次，note 最多 128 字 */
+  cancelOccurrence: (lessonId, occurrenceId, note) =>
+    http.post(`/api/teacher/lessons/${lessonId}/occurrences/${occurrenceId}/cancel`, { note: note || undefined }),
+  restoreOccurrence: (lessonId, occurrenceId) =>
+    http.post(`/api/teacher/lessons/${lessonId}/occurrences/${occurrenceId}/restore`),
   /** SSE 课堂实况：events = snapshot/feedback/safety_alert/session_status */
   liveStream: (lessonId, { onEvent, signal }) =>
     sseRequest(`/api/teacher/lessons/${lessonId}/live/stream`, { method: 'GET', onEvent, signal }),

@@ -65,6 +65,11 @@ export const useEdgeStore = defineStore("edge", () => {
    * 所以这不是「上不了课」，是「这节课没有三角化、不会出动作提示」。
    */
   const calib = ref(null);
+  /**
+   * GET /local/outbox（增量包 D）：录制登记、动作片段、即时反馈先存本机再上传云端。
+   * {enabled, pending, delivered, dead, dropped, consecutiveFailures, nextAttemptAt, lastError}
+   */
+  const outbox = ref(null);
 
   /* ---------- 实时数据 ---------- */
   const actionFocus = ref(null);
@@ -318,6 +323,15 @@ export const useEdgeStore = defineStore("edge", () => {
     calibPoller = null;
   }
 
+  async function refreshOutbox() {
+    try {
+      outbox.value = await edgeApi.getOutbox();
+    } catch {
+      // 老版本 edge 没这个接口，就当没有待上传
+      outbox.value = null;
+    }
+  }
+
   async function refreshRecord() {
     try {
       record.value = await edgeApi.getRecordStatus();
@@ -440,6 +454,7 @@ export const useEdgeStore = defineStore("edge", () => {
       refreshRecord();
       refreshRoster();
       refreshCalibration();
+      refreshOutbox();
     }, 10000);
 
     refresh();
@@ -447,6 +462,7 @@ export const useEdgeStore = defineStore("edge", () => {
     refreshRecord();
     refreshRoster();
     refreshCalibration();
+    refreshOutbox();
   }
 
   function disconnect() {
@@ -566,6 +582,7 @@ export const useEdgeStore = defineStore("edge", () => {
     calib, calibKnown, calibReady, calibMissing, calibRun, calibRunState,
     calibRunning, calibratedAt,
     refreshCalibration, runCalibration,
+    outbox, refreshOutbox,
     refresh, refreshRoster, refreshRecord,
     connect, disconnect,
     selectLesson, start, pause, resume, stop,

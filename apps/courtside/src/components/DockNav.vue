@@ -10,6 +10,7 @@ const items = [
   { to: "/console/roster", label: "名单", icon: "list" },
   { to: "/console/enroll", label: "注册", icon: "user" },
   { to: "/console/record", label: "录制", icon: "rec" },
+  { to: "/console/storage", label: "存储", icon: "disk" },
   ...(SHOW_WS_DEBUG ? [{ to: "/console/debug", label: "调试", icon: "bug" }] : []),
 ];
 </script>
@@ -47,6 +48,16 @@ const items = [
         <path d="M3.5 20c0-3 2.5-5 5.5-5s5.5 2 5.5 5" />
         <line x1="18.5" y1="7" x2="18.5" y2="13" />
         <line x1="15.5" y1="10" x2="21.5" y2="10" />
+      </svg>
+
+      <svg
+        v-else-if="it.icon === 'disk'"
+        width="19" height="19" viewBox="0 0 24 24" fill="none"
+        stroke="currentColor" stroke-width="2" stroke-linecap="round"
+      >
+        <ellipse cx="12" cy="6" rx="8" ry="3" />
+        <path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6" />
+        <path d="M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6" />
       </svg>
 
       <svg

@@ -120,7 +120,26 @@ async function run(key, fn) {
   }
 }
 
-const onStart = () => run("start", () => edge.start());
+/**
+ * 开课时磁盘不足（增量包 A）：edge 回 50700，message 里带着剩余空间。
+ * 原样显示后端的话，并给一个去存储页清理的入口 —— 通用的「磁盘空间不足」
+ * 会把剩余多少这个关键信息丢掉。
+ */
+const diskFull = ref("");
+
+async function onStart() {
+  diskFull.value = "";
+  busy.value = "start";
+  toast.value = "";
+  try {
+    await edge.start();
+  } catch (e) {
+    if (e?.code === 50700) diskFull.value = e.message || "磁盘空间不足";
+    else toast.value = edgeErrText(e);
+  } finally {
+    busy.value = "";
+  }
+}
 const onPause = () => run("pause", () => edge.pause());
 const onResume = () => run("resume", () => edge.resume());
 const onStop = () =>
@@ -341,6 +360,11 @@ const cvText = computed(() => {
               课后处理
             </button>
           </template>
+        </div>
+
+        <div v-if="diskFull" class="disk-full">
+          <div>{{ diskFull }}</div>
+          <button class="mini go" @click="$router.push('/console/storage')">去清理存储</button>
         </div>
 
         <!-- 球场标定。放在动作识别上面：没有标定就没有三角化，
@@ -1181,6 +1205,21 @@ const cvText = computed(() => {
 .cv-b {
   display: flex;
   gap: 8px;
+}
+
+/* ---- 磁盘不足 ---- */
+.disk-full {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: var(--red-bg);
+  color: var(--red-deep);
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
 }
 
 /* ---- 球场标定 ---- */

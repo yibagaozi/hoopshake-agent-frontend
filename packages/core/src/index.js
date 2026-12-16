@@ -55,7 +55,7 @@ export {
   teacherHelpApi,
   metaApi,
 } from './api/teacher.js'
-export { knowledgeApi } from './api/admin.js'
+export { knowledgeApi, termAdminApi, holidayAdminApi } from './api/admin.js'
 export {
   opsApi,
   opsChatApi,
@@ -73,6 +73,10 @@ export {
   CHAT_TYPES,
   chatTypeLabel,
   fmtDurationMs,
+  RUN_STATUS_FAILED,
+  RUN_STATUS_ACTIVE,
+  seriesValue,
+  isoWithOffset,
   pct,
   num,
 } from './api/ops.js'

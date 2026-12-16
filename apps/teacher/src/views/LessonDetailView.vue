@@ -2,20 +2,33 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
+  ApiError,
+  CANCEL_REASON,
+  OCCURRENCE_ORIGIN,
   SEVERITY,
   avatarColor,
   errText,
   fmtDate,
   fmtTime,
   fmtWeekday,
+  isCode,
+  isWeekly,
   lessonApi,
   lessonStatusLabel,
   nameInitial,
+  normalizePage,
+  occurrenceStatusLabel,
+  occurrenceStatusTone,
+  plainDate,
+  plainDateCn,
   resolveActionName,
   resolveCheckpointName,
+  scheduleText,
   sessionStatusLabel,
+  todayPlain,
 } from '@hoopshake/core'
 import { toast } from '../toast.js'
+import Modal from '../components/Modal.vue'
 
 const props = defineProps({ lessonId: { type: String, required: true } })
 const router = useRouter()
@@ -111,6 +124,176 @@ function stopLive() {
   controller?.abort()
 }
 
+/* ---------- 周期课（增量包 B） ---------- */
+
+/** 后端没上线 scheduleType 时字段不存在，按单次课处理，页面保持原样 */
+const weekly = computed(() => isWeekly(lesson.value))
+const occurrences = ref([])
+const occLoaded = ref(false)
+const occError = ref('')
+const today = todayPlain()
+
+/**
+ * 这些场景（补课冲突、取消已录制的课次、修改已结课的课程…）后端回 40910/40000，
+ * 文档要求显示后端给的具体原因。errText 会把 40910 统一翻成「当前状态不允许此操作」，
+ * 信息全丢，所以这里优先用后端 message。
+ */
+function backendMsg(err, fallback) {
+  if (err instanceof ApiError && err.message && !/^请求失败/.test(err.message)) return err.message
+  return errText(err, fallback)
+}
+
+async function loadOccurrences() {
+  if (!weekly.value) return
+  occError.value = ''
+  try {
+    const res = await lessonApi.occurrences(props.lessonId)
+    occurrences.value = normalizePage(res).content.sort((a, b) =>
+      String(a.date).localeCompare(String(b.date)),
+    )
+  } catch (err) {
+    occError.value = errText(err, '加载课次失败')
+  } finally {
+    occLoaded.value = true
+  }
+}
+
+/** 结课会取消的课次：今天及以后、还没上的 */
+const toCancel = computed(() =>
+  occurrences.value.filter((o) => o.status === 'SCHEDULED' && String(o.date) >= today),
+)
+
+const occStats = computed(() => {
+  const all = occurrences.value
+  return {
+    total: all.length,
+    done: all.filter((o) => o.status === 'FINISHED').length,
+    cancelled: all.filter((o) => o.status === 'CANCELLED').length,
+    left: toCancel.value.length,
+  }
+})
+
+/** 只看未来/全部 */
+const occFilter = ref('upcoming')
+const occShown = computed(() =>
+  occFilter.value === 'all'
+    ? occurrences.value
+    : occurrences.value.filter((o) => String(o.date) >= today),
+)
+
+const isPast = (o) => String(o.date) < today
+const canCancel = (o) => o.status === 'SCHEDULED' && !isPast(o)
+const canRestore = (o) => o.status === 'CANCELLED' && !isPast(o)
+
+/* 取消课次 */
+const cancelTarget = ref(null)
+const cancelNote = ref('')
+const occBusy = ref(false)
+
+function askCancel(o) {
+  cancelTarget.value = o
+  cancelNote.value = ''
+}
+
+async function doCancel() {
+  const o = cancelTarget.value
+  if (!o) return
+  occBusy.value = true
+  try {
+    await lessonApi.cancelOccurrence(props.lessonId, o.occurrenceId, cancelNote.value.trim().slice(0, 128))
+    toast.ok(`已取消 ${plainDateCn(o.date)} 的课`)
+    cancelTarget.value = null
+    await loadOccurrences()
+  } catch (err) {
+    if (isCode(err, 40400)) {
+      toast.err('这个课次已不存在，列表已刷新')
+      cancelTarget.value = null
+      loadOccurrences()
+    } else {
+      toast.err(backendMsg(err, '取消失败'))
+    }
+  } finally {
+    occBusy.value = false
+  }
+}
+
+async function doRestore(o) {
+  occBusy.value = true
+  try {
+    await lessonApi.restoreOccurrence(props.lessonId, o.occurrenceId)
+    toast.ok(`已恢复 ${plainDateCn(o.date)} 的课`)
+    await loadOccurrences()
+  } catch (err) {
+    if (isCode(err, 40400)) loadOccurrences()
+    toast.err(backendMsg(err, '恢复失败'))
+  } finally {
+    occBusy.value = false
+  }
+}
+
+/* 补课 */
+const makeupOpen = ref(false)
+const makeup = ref({ date: '', startTime: '', note: '' })
+
+function openMakeup() {
+  makeup.value = { date: today, startTime: lesson.value?.startTime || '', note: '' }
+  makeupOpen.value = true
+}
+
+async function doMakeup() {
+  const m = makeup.value
+  if (!m.date || !m.startTime) {
+    toast.err('请填写补课日期和开始时间')
+    return
+  }
+  if (m.date < today) {
+    toast.err('补课日期不能早于今天')
+    return
+  }
+  occBusy.value = true
+  try {
+    await lessonApi.addOccurrence(props.lessonId, {
+      date: m.date,
+      startTime: m.startTime,
+      note: m.note.trim() || undefined,
+    })
+    toast.ok(`已添加 ${plainDateCn(m.date)} 的补课`)
+    makeupOpen.value = false
+    await loadOccurrences()
+  } catch (err) {
+    // 补课的 40910 只有一种含义：那天已经有这门课
+    toast.err(isCode(err, 40910) ? '这一天已经有这门课' : backendMsg(err, '添加补课失败'))
+  } finally {
+    occBusy.value = false
+  }
+}
+
+/* 结课（周期课）：会把剩下的课次全部取消，所以要二次确认并说清取消几次 */
+const moreOpen = ref(false)
+const finishOpen = ref(false)
+
+async function openFinish() {
+  moreOpen.value = false
+  // 打开前重拉一次，确认框里的数字要是现在的
+  await loadOccurrences()
+  finishOpen.value = true
+}
+
+async function doFinish() {
+  statusBusy.value = true
+  try {
+    lesson.value = await lessonApi.setStatus(props.lessonId, 'FINISHED')
+    toast.ok('已结课')
+    finishOpen.value = false
+    stopLive()
+    loadOccurrences()
+  } catch (err) {
+    toast.err(backendMsg(err, '结课失败'))
+  } finally {
+    statusBusy.value = false
+  }
+}
+
 /* ---------- 状态流转 ---------- */
 
 async function setStatus(status) {
@@ -132,6 +315,7 @@ async function setStatus(status) {
 onMounted(async () => {
   await loadLesson()
   loadEnrollments()
+  loadOccurrences()
   if (lesson.value?.status === 'ONGOING') startLive()
 })
 
@@ -157,13 +341,22 @@ onBeforeUnmount(stopLive)
       </div>
       <div style="display: flex; gap: 12px">
         <button class="btn" @click="router.push(`/lessons/${lessonId}/config`)">课程设置</button>
-        <button v-if="lesson?.status === 'PLANNED'" class="btn primary" :disabled="statusBusy" @click="setStatus('ONGOING')">
+        <!-- 周期课：不显示「开始上课」（场边开录时自动对应今天的课次）；
+             「结束课程」改名「结课」收进「更多」—— 点一次整个学期剩下的课次都会取消 -->
+        <div v-if="weekly && lesson?.status !== 'FINISHED'" class="more-wrap">
+          <button class="btn" @click="moreOpen = !moreOpen">更多 ▾</button>
+          <div v-if="moreOpen" class="more-menu">
+            <button class="more-item danger" :disabled="statusBusy" @click="openFinish">结课…</button>
+          </div>
+          <div v-if="moreOpen" class="more-mask" @click="moreOpen = false"></div>
+        </div>
+        <button v-else-if="!weekly && lesson?.status === 'PLANNED'" class="btn primary" :disabled="statusBusy" @click="setStatus('ONGOING')">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
             <path d="M5 3v18l7-5 7 5V3z" stroke="#fff" stroke-width="1.9" stroke-linejoin="round" />
           </svg>
           开始上课
         </button>
-        <button v-else-if="lesson?.status === 'ONGOING'" class="btn dark" :disabled="statusBusy" @click="setStatus('FINISHED')">
+        <button v-else-if="!weekly && lesson?.status === 'ONGOING'" class="btn dark" :disabled="statusBusy" @click="setStatus('FINISHED')">
           结束课程
         </button>
       </div>
@@ -174,7 +367,18 @@ onBeforeUnmount(stopLive)
       <div>
         <div class="row-between">
           <div class="sec-label" style="margin: 0 0 12px 2px">课程概况</div>
-          <span class="sched" v-if="lesson?.scheduledAt">
+          <span class="sched" v-if="weekly">
+            {{ scheduleText(lesson) }}
+            <template v-if="lesson.startDate || lesson.endDate">
+              · {{ plainDate(lesson.startDate) }} 至 {{ plainDate(lesson.endDate) }}
+            </template>
+            <template v-if="lesson.nextOccurrence">
+              · 下次 {{ lesson.nextOccurrence.date === today ? '今天' : plainDateCn(lesson.nextOccurrence.date) }}
+              第 {{ lesson.nextOccurrence.seqNo }} 次课
+            </template>
+            <template v-else> · 本学期没有待上的课次</template>
+          </span>
+          <span class="sched" v-else-if="lesson?.scheduledAt">
             {{ fmtDate(lesson.scheduledAt) }} {{ fmtWeekday(lesson.scheduledAt) }} {{ fmtTime(lesson.scheduledAt) }}
             <template v-if="lesson.durationMinutes"> · {{ lesson.durationMinutes }} 分钟</template>
           </span>
@@ -204,6 +408,61 @@ onBeforeUnmount(stopLive)
         </div>
       </div>
 
+      <!-- 课次日历（周期课） -->
+      <div v-if="weekly">
+        <div class="row-between" style="margin-bottom: 12px">
+          <div class="sec-label" style="margin: 0 0 0 2px">
+            课次
+            <span class="occ-sum">
+              共 {{ occStats.total }} 次 · 已上 {{ occStats.done }} · 待上 {{ occStats.left }}
+              <template v-if="occStats.cancelled"> · 取消 {{ occStats.cancelled }}</template>
+            </span>
+          </div>
+          <div style="display: flex; gap: 10px; align-items: center">
+            <div class="chips">
+              <button class="chip" :class="{ on: occFilter === 'upcoming' }" @click="occFilter = 'upcoming'">今天起</button>
+              <button class="chip" :class="{ on: occFilter === 'all' }" @click="occFilter = 'all'">全部</button>
+            </div>
+            <button v-if="lesson?.status !== 'FINISHED'" class="btn sm" @click="openMakeup">＋ 补课</button>
+          </div>
+        </div>
+        <div class="panel occ-panel">
+          <div v-if="!occLoaded" style="padding: 18px 22px">
+            <div v-for="i in 3" :key="i" class="skeleton" style="height: 34px; margin-bottom: 10px"></div>
+          </div>
+          <div v-else-if="occError" class="empty-hint">
+            {{ occError }} <button class="btn sm" style="margin-left: 10px" @click="loadOccurrences">重试</button>
+          </div>
+          <div v-else-if="!occShown.length" class="empty-hint">
+            {{ occFilter === 'upcoming' ? '今天以后没有课次了' : '还没有课次' }}
+          </div>
+          <div
+            v-for="o in occShown"
+            v-else
+            :key="o.occurrenceId"
+            class="occ-row"
+            :class="{ past: isPast(o), cancelled: o.status === 'CANCELLED', today: o.date === today }"
+          >
+            <span class="occ-seq mono">{{ o.seqNo ? `#${o.seqNo}` : '—' }}</span>
+            <span class="occ-date">
+              <b>{{ o.date === today ? '今天' : plainDateCn(o.date) }}</b>
+              <!-- startsAt/endsAt 带偏移，转本地时间；date 是纯日期，不换算 -->
+              <i>{{ fmtTime(o.startsAt) }}<template v-if="o.endsAt">–{{ fmtTime(o.endsAt) }}</template></i>
+            </span>
+            <span class="occ-tags">
+              <span class="pill" :class="occurrenceStatusTone(o.status)">{{ occurrenceStatusLabel(o.status) }}</span>
+              <span v-if="o.origin && o.origin !== 'RULE'" class="pill muted">{{ OCCURRENCE_ORIGIN[o.origin] || o.origin }}</span>
+              <span v-if="o.cancelReason" class="occ-reason">{{ CANCEL_REASON[o.cancelReason] || o.cancelReason }}</span>
+            </span>
+            <span class="occ-note">{{ o.note || '' }}</span>
+            <span class="occ-act">
+              <button v-if="canCancel(o)" class="btn sm" :disabled="occBusy" @click="askCancel(o)">取消</button>
+              <button v-else-if="canRestore(o)" class="btn sm" :disabled="occBusy" @click="doRestore(o)">恢复</button>
+            </span>
+          </div>
+        </div>
+      </div>
+
       <!-- 课堂实况（进行中） -->
       <div v-if="lesson?.status === 'ONGOING'">
         <div class="row-between" style="margin-bottom: 12px">
@@ -212,6 +471,10 @@ onBeforeUnmount(stopLive)
             <span class="pill brand" style="margin-left: 8px">
               <span class="dot" style="animation: recpulse 1.6s infinite"></span>
               {{ liveOn ? 'LIVE' : '重连中…' }}
+            </span>
+            <span v-if="live?.occurrence" class="pill muted" style="margin-left: 6px">
+              {{ live.occurrence.date === today ? '今天' : plainDateCn(live.occurrence.date) }}
+              · 第 {{ live.occurrence.seqNo }} 次课
             </span>
           </div>
           <button
@@ -396,10 +659,203 @@ onBeforeUnmount(stopLive)
         </div>
       </div>
     </div>
+
+  <!-- 结课确认（周期课） -->
+  <Modal :open="finishOpen" title="结课" @close="finishOpen = false">
+    <div class="fin-t">
+      结课后，本学期<b>剩下的 {{ toCancel.length }} 次课</b>会全部取消，且不能再开课。
+    </div>
+    <div v-if="toCancel.length" class="fin-list">
+      <span v-for="o in toCancel.slice(0, 8)" :key="o.occurrenceId">{{ plainDateCn(o.date) }}</span>
+      <span v-if="toCancel.length > 8">… 等 {{ toCancel.length }} 次</span>
+    </div>
+    <div v-if="occError" class="fin-warn">课次没加载出来，无法确认会取消几次：{{ occError }}</div>
+    <div class="fin-s">只是这学期某一次不上，请在「课次」里单独取消那一次，不要结课。</div>
+    <template #foot>
+      <button class="btn" @click="finishOpen = false">先不结课</button>
+      <button class="btn dark" :disabled="statusBusy" @click="doFinish">
+        {{ statusBusy ? '处理中…' : `确认结课，取消 ${toCancel.length} 次课` }}
+      </button>
+    </template>
+  </Modal>
+
+  <!-- 取消某一次课 -->
+  <Modal :open="!!cancelTarget" :title="`取消 ${cancelTarget ? plainDateCn(cancelTarget.date) : ''} 的课`" @close="cancelTarget = null">
+    <div class="fld">
+      <label>说明（选填，学生端可见）</label>
+      <input v-model="cancelNote" class="txt" maxlength="128" placeholder="如：场地检修，顺延至下周" />
+    </div>
+    <div class="fin-s" style="margin-top: 10px">{{ cancelNote.length }}/128</div>
+    <template #foot>
+      <button class="btn" @click="cancelTarget = null">不取消</button>
+      <button class="btn dark" :disabled="occBusy" @click="doCancel">{{ occBusy ? '处理中…' : '确认取消' }}</button>
+    </template>
+  </Modal>
+
+  <!-- 补课 -->
+  <Modal :open="makeupOpen" title="添加补课" @close="makeupOpen = false">
+    <div class="mk-grid">
+      <div class="fld">
+        <label>日期 <span class="req">*</span></label>
+        <input v-model="makeup.date" class="txt" type="date" :min="today" />
+      </div>
+      <div class="fld">
+        <label>开始时间 <span class="req">*</span></label>
+        <input v-model="makeup.startTime" class="txt" type="time" />
+      </div>
+    </div>
+    <div class="fld" style="margin-top: 14px">
+      <label>说明（选填）</label>
+      <input v-model="makeup.note" class="txt" maxlength="128" placeholder="如：补 12 月 2 日" />
+    </div>
+    <template #foot>
+      <button class="btn" @click="makeupOpen = false">取消</button>
+      <button class="btn primary" :disabled="occBusy" @click="doMakeup">{{ occBusy ? '添加中…' : '添加补课' }}</button>
+    </template>
+  </Modal>
   </div>
 </template>
 
 <style scoped>
+.more-wrap {
+  position: relative;
+}
+.more-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 30;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.12);
+  padding: 6px;
+  min-width: 140px;
+}
+.more-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+}
+.more-item {
+  width: 100%;
+  text-align: left;
+  font-size: 14px;
+  padding: 9px 12px;
+  border-radius: 8px;
+}
+.more-item:hover {
+  background: var(--panel-soft);
+}
+.more-item.danger {
+  color: var(--danger);
+  font-weight: 600;
+}
+.occ-sum {
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--gray-2);
+  margin-left: 10px;
+}
+.occ-panel {
+  overflow: hidden;
+}
+.occ-row {
+  display: grid;
+  grid-template-columns: 56px 170px 220px 1fr auto;
+  gap: 14px;
+  align-items: center;
+  padding: 12px 22px;
+  border-bottom: 1px solid var(--divider);
+}
+.occ-row:last-child {
+  border-bottom: none;
+}
+.occ-row.today {
+  background: #fffaf6;
+}
+.occ-row.past {
+  opacity: 0.6;
+}
+.occ-row.cancelled .occ-date b {
+  text-decoration: line-through;
+  color: var(--gray);
+}
+.occ-seq {
+  font-size: 12px;
+  color: var(--gray-2);
+}
+.occ-date {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.occ-date b {
+  font-size: 14px;
+  font-weight: 600;
+}
+.occ-date i {
+  font: 500 12px/1 var(--mono);
+  font-style: normal;
+  color: var(--gray);
+}
+.occ-tags {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.occ-reason {
+  font-size: 12px;
+  color: var(--danger);
+}
+.occ-note {
+  font-size: 13px;
+  color: var(--gray);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fin-t {
+  font-size: 15px;
+  line-height: 1.7;
+  margin-bottom: 12px;
+}
+.fin-t b {
+  color: var(--danger);
+}
+.fin-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+.fin-list span {
+  font-size: 12px;
+  background: var(--fill-2);
+  border-radius: 8px;
+  padding: 4px 9px;
+  color: var(--ink-2);
+}
+.fin-warn {
+  font-size: 13px;
+  color: var(--warn);
+  background: var(--warn-bg);
+  border-radius: 10px;
+  padding: 9px 12px;
+  margin-bottom: 12px;
+}
+.fin-s {
+  font-size: 12px;
+  color: var(--gray-2);
+  line-height: 1.6;
+}
+.mk-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
 .code {
   font: 600 12px/1 var(--mono);
   color: var(--gray-2);

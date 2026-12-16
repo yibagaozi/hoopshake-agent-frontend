@@ -148,3 +148,59 @@ export function isSafetyCheckpoint(id) {
   if (!id) return false
   return String(id).toLowerCase().startsWith('safety.')
 }
+
+/* ---------------- 周期课（增量包 B） ---------------- */
+
+export const SCHEDULE_TYPE = {
+  ONCE: '单次课',
+  WEEKLY: '每周',
+}
+
+/** 后端未上线 scheduleType 时字段不存在，一律按单次课处理 */
+export function isWeekly(lesson) {
+  return lesson?.scheduleType === 'WEEKLY'
+}
+
+export const WEEKDAY_CN = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日']
+
+export function weekdayLabel(n) {
+  return WEEKDAY_CN[Number(n)] || '—'
+}
+
+export const OCCURRENCE_STATUS = {
+  SCHEDULED: { label: '待上课', tone: 'brand' },
+  ONGOING: { label: '上课中', tone: 'ok' },
+  FINISHED: { label: '已上', tone: 'muted' },
+  CANCELLED: { label: '已取消', tone: 'danger' },
+}
+
+export const OCCURRENCE_ORIGIN = {
+  RULE: '常规',
+  SINGLE: '单次',
+  MAKEUP: '补课',
+  AD_HOC: '临时',
+}
+
+export const CANCEL_REASON = {
+  HOLIDAY: '放假',
+  TEACHER: '教师取消',
+}
+
+export function occurrenceStatusLabel(s) {
+  return OCCURRENCE_STATUS[s]?.label || s || '—'
+}
+
+export function occurrenceStatusTone(s) {
+  return OCCURRENCE_STATUS[s]?.tone || 'muted'
+}
+
+/** 周期课的排课说明：「每周三 18:30」 */
+export function scheduleText(lesson) {
+  if (!isWeekly(lesson)) return ''
+  return `每${weekdayLabel(lesson.weekday)} ${lesson.startTime || ''}`.trim()
+}
+
+export const HOLIDAY_KIND = {
+  HOLIDAY: '放假',
+  WORKDAY: '调休上班',
+}

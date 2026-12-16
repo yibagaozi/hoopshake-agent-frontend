@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { circuitLabel, circuitTone, errText, num, opsApi, pct } from '@hoopshake/core'
+import { circuitLabel, circuitTone, errText, fmtDateTime, num, opsApi, pct } from '@hoopshake/core'
 import { toast } from '../../toast.js'
 import OpsTabs from '../../components/OpsTabs.vue'
 
@@ -17,6 +17,22 @@ const business = computed(() => data.value?.business || null)
 const agent = computed(() => data.value?.agent || null)
 const system = computed(() => data.value?.system || null)
 const edge = computed(() => data.value?.edge?.summary || data.value?.edge || null)
+/**
+ * 边缘遥测首屏卡片（增量包 E）。字段可能为 null（遥测没开 / 老后端），此时整张卡隐藏。
+ * 字段名按几种写法兜一层，免得后端命名一改卡片变成一排破折号。
+ */
+const tele = computed(() => {
+  const t = data.value?.telemetry
+  if (!t) return null
+  return {
+    devices: t.reportingDevices ?? t.devicesReporting ?? t.devices ?? t.edgeCount,
+    errors: t.errorLogs ?? t.errors,
+    warns: t.warnLogs ?? t.warns ?? t.warnings,
+    failed: t.failedRuns,
+    running: t.runningRuns,
+    lastAt: t.lastReportedAt ?? t.lastReportAt ?? t.lastAt,
+  }
+})
 
 /**
  * 四盏灯的口径，都往「有问题才变色」上靠：
@@ -137,6 +153,23 @@ onBeforeUnmount(() => clearInterval(timer))
               </div>
               <div class="r"><span>流被拒</span><b>{{ num(system?.llmStreams?.rejected) }}</b></div>
               <div class="r"><span>限流拒绝</span><b>{{ num(system?.askRateLimit?.rejected) }}</b></div>
+            </div>
+          </div>
+
+          <!-- 边缘遥测（增量包 E）：overview.telemetry 为 null 时不显示 -->
+          <div v-if="tele" class="panel card tele-card" @click="router.push('/ops/telemetry')">
+            <div class="c-head">
+              <span class="lamp" :class="tele.errors > 0 || tele.failed > 0 ? 'danger' : tele.warns > 0 ? 'warn' : 'ok'"></span>
+              <span class="c-title">边缘遥测</span>
+              <span class="c-win">24h</span>
+            </div>
+            <div class="big">{{ num(tele.devices) }}<i> 台有上报</i></div>
+            <div class="rows">
+              <div class="r"><span class="k danger">错误</span><b>{{ num(tele.errors) }}</b></div>
+              <div class="r"><span class="k warn">告警</span><b>{{ num(tele.warns) }}</b></div>
+              <div class="r"><span>失败的运行</span><b>{{ num(tele.failed) }}</b></div>
+              <div class="r"><span>运行中</span><b>{{ num(tele.running) }}</b></div>
+              <div class="r sub"><span>最近上报</span><b>{{ tele.lastAt ? fmtDateTime(tele.lastAt) : '—' }}</b></div>
             </div>
           </div>
 

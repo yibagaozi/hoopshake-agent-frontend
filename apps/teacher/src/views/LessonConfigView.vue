@@ -13,6 +13,9 @@ import {
   loadVocabulary,
   toLocalInput,
   vocabulary,
+  isWeekly,
+  plainDate,
+  weekdayLabel,
 } from '@hoopshake/core'
 import { toast } from '../toast.js'
 
@@ -28,9 +31,17 @@ const form = ref({
   gradeBand: '',
   scheduledAt: '',
   durationMinutes: null,
+  // 周期课的排课字段（增量包 B）
+  weekday: 1,
+  startTime: '',
+  startDate: '',
+  endDate: '',
   actionTypes: [],
   enabledCheckpoints: [],
 })
+
+/** 上课方式开课后不能切换（后端 40910），所以这里只按现状显示对应的排课字段 */
+const weekly = computed(() => isWeekly(lesson.value))
 
 /**
  * 动作与检查点的候选项全部来自 GET /api/meta/vocabulary。
@@ -103,6 +114,11 @@ async function load() {
       gradeBand: l.gradeBand || '',
       scheduledAt: toLocalInput(l.scheduledAt),
       durationMinutes: l.durationMinutes ?? null,
+      weekday: l.weekday || 1,
+      startTime: l.startTime || '',
+      // 纯日期，原样放进 <input type=date>，不走时区换算
+      startDate: l.startDate ? plainDate(l.startDate) : '',
+      endDate: l.endDate ? plainDate(l.endDate) : '',
       actionTypes: [...(l.actionTypes || [])],
       enabledCheckpoints: [...(l.enabledCheckpoints || [])],
     }
@@ -131,14 +147,26 @@ async function save() {
       title: f.title.trim(),
       classCode: f.classCode.trim() || undefined,
       gradeBand: f.gradeBand.trim() || undefined,
-      scheduledAt: fromLocalInput(f.scheduledAt) || undefined,
       durationMinutes: f.durationMinutes ? Number(f.durationMinutes) : undefined,
+      // 周期课不传 scheduledAt，改排课规则；单次课照旧
+      ...(weekly.value
+        ? {
+            scheduleType: 'WEEKLY',
+            termId: lesson.value.termId,
+            weekday: Number(f.weekday),
+            startTime: f.startTime,
+            startDate: f.startDate || undefined,
+            endDate: f.endDate || undefined,
+          }
+        : { scheduledAt: fromLocalInput(f.scheduledAt) || undefined }),
       actionTypes: f.actionTypes,
       enabledCheckpoints: f.enabledCheckpoints,
     })
     toast.ok('配置已保存并下发')
   } catch (err) {
-    toast.err(isCode(err, 40910) ? '课程已开课，配置不可修改' : errText(err, '保存失败'))
+    // 40910/40000 在周期课下有好几种原因（已结课、排课字段不合法…），用后端原话
+    if ((isCode(err, 40910) || isCode(err, 40000)) && err.message) toast.err(err.message)
+    else toast.err(errText(err, '保存失败'))
   } finally {
     saving.value = false
   }
@@ -195,7 +223,27 @@ onMounted(() => {
                 <span class="k">年级段</span>
                 <input v-model="form.gradeBand" class="inline-input" placeholder="未设置" :disabled="!editable" />
               </div>
-              <div class="cfg-row">
+              <template v-if="weekly">
+                <div class="cfg-row">
+                  <span class="k">每周</span>
+                  <select v-model.number="form.weekday" class="inline-input" :disabled="!editable">
+                    <option v-for="n in 7" :key="n" :value="n">{{ weekdayLabel(n) }}</option>
+                  </select>
+                </div>
+                <div class="cfg-row">
+                  <span class="k">开始时间</span>
+                  <input v-model="form.startTime" type="time" class="inline-input mono" :disabled="!editable" />
+                </div>
+                <div class="cfg-row">
+                  <span class="k">起止日期</span>
+                  <span style="display: flex; gap: 8px; align-items: center">
+                    <input v-model="form.startDate" type="date" class="inline-input mono" :disabled="!editable" />
+                    至
+                    <input v-model="form.endDate" type="date" class="inline-input mono" :disabled="!editable" />
+                  </span>
+                </div>
+              </template>
+              <div v-else class="cfg-row">
                 <span class="k">上课时间</span>
                 <input v-model="form.scheduledAt" type="datetime-local" class="inline-input mono" :disabled="!editable" />
               </div>

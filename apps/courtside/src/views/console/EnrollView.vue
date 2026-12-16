@@ -68,6 +68,107 @@ function watchRun() {
   }, 2500);
 }
 
+/* ---------------- 视频导入（增量包 A） ---------------- */
+
+/** camera = 对着机位现场采；video = 用一段录好的视频注册 */
+const source = ref("camera");
+const videos = ref([]);
+const videosLoading = ref(false);
+const pickedVideo = ref("");
+const upload = ref(null); // { name, loaded, total, abort }
+
+async function loadVideos() {
+  videosLoading.value = true;
+  try {
+    const res = await edgeApi.getEnrollVideos();
+    videos.value = Array.isArray(res) ? res : res?.videos || res?.items || [];
+  } catch {
+    videos.value = [];
+  } finally {
+    videosLoading.value = false;
+  }
+}
+
+function setSource(s) {
+  source.value = s;
+  problemText.value = "";
+  if (s === "video" && !videos.value.length) loadVideos();
+}
+
+const fmtSize = (b) => {
+  const n = Number(b) || 0;
+  return n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(2)} GB` : `${(n / 1024 ** 2).toFixed(0)} MB`;
+};
+
+const MAX_UPLOAD = 4 * 1024 ** 3;
+
+function enrollErr(e, fallback) {
+  const name = edgeErrorName(e);
+  if (name === "ENROLL_BUSY" || e?.code === 40916) return "已经有一轮人脸注册在跑，等它结束再开始";
+  if (name === "ENROLL_UNAVAILABLE") return "这台场边主机没配采集编排，请联系运维";
+  return edgeErrText(e, fallback);
+}
+
+/** 用导入目录里已有的视频注册 */
+async function startFromVideo() {
+  if (!session.value || !pickedVideo.value || starting.value) return;
+  starting.value = true;
+  problemText.value = "";
+  try {
+    applyStatus(
+      await edgeApi.startEnroll(session.value, {
+        video: pickedVideo.value,
+        seconds: Number(opts.value.seconds) || undefined,
+        expectedPersons: Number(opts.value.expectedPersons) || undefined,
+      }),
+    );
+    startedAt.value = startedAt.value || new Date().toISOString();
+    watchRun();
+  } catch (e) {
+    problemText.value = enrollErr(e, "用视频注册失败");
+  } finally {
+    starting.value = false;
+  }
+}
+
+/** 从本机选一个视频上传，上传完 edge 立即开始注册 */
+async function onPickFile(ev) {
+  const file = ev.target.files?.[0];
+  ev.target.value = "";
+  if (!file || !session.value) return;
+  if (file.size > MAX_UPLOAD) {
+    problemText.value = `「${file.name}」有 ${fmtSize(file.size)}，单个视频最大 4GB`;
+    return;
+  }
+  problemText.value = "";
+  const job = edgeApi.importEnrollVideo(
+    file,
+    session.value,
+    {
+      seconds: Number(opts.value.seconds) || undefined,
+      expectedPersons: Number(opts.value.expectedPersons) || undefined,
+    },
+    (loaded, total) => {
+      if (upload.value) upload.value = { ...upload.value, loaded, total };
+    },
+  );
+  upload.value = { name: file.name, loaded: 0, total: file.size, abort: job.abort };
+  try {
+    applyStatus(await job.promise);
+    startedAt.value = startedAt.value || new Date().toISOString();
+    watchRun();
+    loadVideos();
+  } catch (e) {
+    problemText.value = enrollErr(e, "上传视频失败");
+  } finally {
+    upload.value = null;
+  }
+}
+
+const uploadPct = computed(() =>
+  upload.value?.total ? Math.floor((upload.value.loaded / upload.value.total) * 100) : 0,
+);
+
 async function startCapture() {
   if (!session.value || starting.value) return;
   starting.value = true;
@@ -83,11 +184,8 @@ async function startCapture() {
     startedAt.value = startedAt.value || new Date().toISOString();
     watchRun();
   } catch (e) {
-    const name = edgeErrorName(e);
-    // 这三种是操作员当场能处理的，给具体的下一步而不是通用报错
-    if (name === "ENROLL_BUSY") problemText.value = "已经有一轮采集在跑，等它结束再开始";
-    else if (name === "ENROLL_UNAVAILABLE") problemText.value = "这台场边主机没配采集编排，请联系运维";
-    else problemText.value = edgeErrText(e, "启动采集失败");
+    // 这几种是操作员当场能处理的，给具体的下一步而不是通用报错
+    problemText.value = enrollErr(e, "启动采集失败");
   } finally {
     starting.value = false;
   }
@@ -393,10 +491,21 @@ onUnmounted(() => {
                 <div class="cap-elapsed">已进行 {{ shortClock(elapsed) }}</div>
               </div>
             </div>
-            <div v-else class="cap-s">
-              让本节课的学生依次站到{{ enrollCamera || cameraLabel }}前，点下面的按钮开始。
-              算法会一次性采下全班的人脸，跑完再逐个输学号绑定 —— 不用一个个来。
-            </div>
+            <template v-else>
+              <!-- 两种来源：现场对着机位采，或者用一段录好的视频 -->
+              <div class="src-seg">
+                <button :class="{ on: source === 'camera' }" :disabled="!!upload" @click="setSource('camera')">现场采集</button>
+                <button :class="{ on: source === 'video' }" :disabled="!!upload" @click="setSource('video')">用视频注册</button>
+              </div>
+              <div v-if="source === 'camera'" class="cap-s">
+                让本节课的学生依次站到{{ enrollCamera || cameraLabel }}前，点下面的按钮开始。
+                算法会一次性采下全班的人脸，跑完再逐个输学号绑定 —— 不用一个个来。
+              </div>
+              <div v-else class="cap-s">
+                提前拍一段全班依次入镜的视频，选导入目录里已有的，或从这台电脑上传（最大 4GB）。
+                跑完一样在下面看脸绑学号。
+              </div>
+            </template>
 
             <!-- 后端的 message 常常就是「采集完成」，和前半句重复就不再拼上 -->
             <div v-if="runState === 'SUCCEEDED' && !running" class="cap-msg ok">
@@ -418,9 +527,46 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <button v-if="!running" class="cap-go" :disabled="starting" @click="startCapture">
+            <button v-if="!running && source === 'camera'" class="cap-go" :disabled="starting" @click="startCapture">
               {{ starting ? "启动中…" : runState === "NONE" ? "开始采集" : "重新采集" }}
             </button>
+
+            <template v-if="!running && source === 'video'">
+              <!-- 上传中 -->
+              <div v-if="upload" class="up-box">
+                <div class="up-name">正在上传 {{ upload.name }}</div>
+                <div class="up-track"><div class="up-fill" :style="{ width: uploadPct + '%' }" /></div>
+                <div class="up-meta">
+                  {{ fmtSize(upload.loaded) }} / {{ fmtSize(upload.total) }} · {{ uploadPct }}%
+                  <button class="pull-btn" @click="upload.abort()">取消上传</button>
+                </div>
+              </div>
+              <template v-else>
+                <div class="vid-head">
+                  <span>导入目录里的视频</span>
+                  <button class="pull-btn" :disabled="videosLoading" @click="loadVideos">
+                    {{ videosLoading ? "刷新中…" : "刷新" }}
+                  </button>
+                </div>
+                <div v-if="!videos.length && !videosLoading" class="vid-empty">导入目录里还没有视频</div>
+                <div v-else class="vid-list">
+                  <label v-for="v in videos" :key="v.video" class="vid-row" :class="{ on: pickedVideo === v.video }">
+                    <input v-model="pickedVideo" type="radio" :value="v.video" />
+                    <span class="vid-name mono">{{ v.video }}</span>
+                    <span class="vid-meta">{{ fmtSize(v.sizeBytes) }}</span>
+                  </label>
+                </div>
+                <div class="vid-acts">
+                  <button class="cap-go" :disabled="starting || !pickedVideo" @click="startFromVideo">
+                    {{ starting ? "启动中…" : "用选中的视频注册" }}
+                  </button>
+                  <label class="up-btn">
+                    从这台电脑上传…
+                    <input type="file" accept="video/*" hidden @change="onPickFile" />
+                  </label>
+                </div>
+              </template>
+            </template>
           </div>
 
           <!-- 绑定 -->
@@ -1155,6 +1301,121 @@ onUnmounted(() => {
   flex: none;
 }
 
+.src-seg {
+  display: inline-flex;
+  background: var(--fill-2);
+  border-radius: 10px;
+  padding: 3px;
+  gap: 3px;
+  margin-bottom: 10px;
+}
+.src-seg button {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-3);
+  border-radius: 8px;
+  padding: 6px 12px;
+}
+.src-seg button.on {
+  background: var(--card);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+.vid-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-4);
+  margin: 12px 0 8px;
+}
+.vid-empty {
+  font-size: 12px;
+  color: var(--ink-6);
+  padding: 10px 0;
+}
+.vid-list {
+  max-height: 168px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.vid-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 11px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+.vid-row:last-child {
+  border-bottom: none;
+}
+.vid-row.on {
+  background: var(--brand-bg-2);
+}
+.vid-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vid-meta {
+  flex: none;
+  color: var(--ink-6);
+}
+.vid-acts {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-top: 12px;
+}
+.vid-acts .cap-go {
+  flex: 1;
+  margin-top: 0;
+}
+.up-btn {
+  flex: none;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--brand-deep);
+  background: var(--brand-bg);
+  border-radius: 10px;
+  padding: 10px 14px;
+  cursor: pointer;
+}
+.up-box {
+  margin-top: 12px;
+}
+.up-name {
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 8px;
+  word-break: break-all;
+}
+.up-track {
+  height: 8px;
+  border-radius: 99px;
+  background: var(--fill-2);
+  overflow: hidden;
+}
+.up-fill {
+  height: 100%;
+  background: var(--brand);
+  transition: width 0.2s;
+}
+.up-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--ink-4);
+}
 .cap-card {
   background: var(--card);
   border: 1px solid var(--line);

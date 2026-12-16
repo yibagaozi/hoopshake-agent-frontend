@@ -30,6 +30,7 @@ const routes = [
       { path: "roster", name: "roster", component: () => import("@/views/console/RosterView.vue") },
       { path: "enroll", name: "enroll", component: () => import("@/views/console/EnrollView.vue") },
       { path: "record", name: "record", component: () => import("@/views/console/RecordView.vue") },
+      { path: "storage", name: "storage", component: () => import("@/views/console/StorageView.vue") },
       // WS 事件监视器，联调用；导航入口由 VITE_SHOW_WS_DEBUG 控制，路由本身始终可直达
       { path: "debug", name: "debug", component: () => import("@/views/console/DebugView.vue") },
     ],

@@ -1,12 +1,30 @@
 <script setup>
 // 操作台外壳：常驻状态条 + 内容区 + 底部导航。edge 连接在这里建立，四个子页共用。
-import { onMounted, onUnmounted } from "vue";
+import { computed, onMounted, onUnmounted } from "vue";
 import StatusBar from "@/components/StatusBar.vue";
 import DockNav from "@/components/DockNav.vue";
 import { useEdgeStore } from "@/stores/edge.js";
 import { useScreenStore } from "@/stores/screen.js";
 
 const edge = useEdgeStore();
+
+const outboxNote = computed(() => {
+  const o = edge.outbox;
+  if (!o || o.enabled === false) return null;
+  const pending = Number(o.pending) || 0;
+  const dead = Number(o.dead) || 0;
+  if (dead > 0) {
+    return { tone: "bad", text: `有 ${dead} 条课堂数据被云端拒收，需要运维排查。`, err: o.lastError || "" };
+  }
+  if (pending > 0 && Number(o.consecutiveFailures) > 0) {
+    return {
+      tone: "warn",
+      text: `云端暂不可达，${pending} 条数据已保存在本机，恢复后自动上传。`,
+      err: o.lastError || "",
+    };
+  }
+  return null;
+});
 const screen = useScreenStore();
 
 onMounted(() => {
@@ -24,6 +42,12 @@ onUnmounted(() => edge.disconnect());
 
     <div v-if="edge.lastError" class="banner">
       {{ edge.lastError }}
+    </div>
+
+    <!-- 待上传（增量包 D）：云端连不上时数据先存本机，要让老师知道没丢 -->
+    <div v-if="outboxNote" class="banner" :class="outboxNote.tone">
+      {{ outboxNote.text }}
+      <span v-if="outboxNote.err" class="b-err">{{ outboxNote.err }}</span>
     </div>
 
     <main class="body">
@@ -54,6 +78,18 @@ onUnmounted(() => edge.disconnect());
   padding: 9px 24px;
 }
 
+.banner.warn {
+  background: var(--brand-bg-2);
+  border-bottom-color: var(--brand-line);
+  color: var(--brand-deep);
+}
+.b-err {
+  font-family: var(--mono);
+  font-weight: 500;
+  font-size: 12px;
+  margin-left: 8px;
+  opacity: 0.8;
+}
 .body {
   flex: 1;
   position: relative;

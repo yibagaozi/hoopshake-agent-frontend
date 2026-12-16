@@ -14,7 +14,13 @@ import {
   resolveActionName,
   resolveCheckpointName,
   helpIsOpen,
+  isWeekly,
+  plainDate,
+  plainDateCn,
+  scheduleText,
   teacherHelpApi,
+  todayPlain,
+  weekdayLabel,
 } from '@hoopshake/core'
 import { useAuthStore } from '../stores/auth.js'
 import { toast } from '../toast.js'
@@ -99,6 +105,13 @@ const form = ref({
   title: '',
   classCode: '',
   gradeBand: '',
+  // 周期课（增量包 B）：ONCE 单次 / WEEKLY 每周
+  scheduleType: 'ONCE',
+  termId: '',
+  weekday: 1,
+  startTime: '',
+  startDate: '',
+  endDate: '',
   scheduledAt: '',
   durationMinutes: 45,
   actionTypes: [],
@@ -171,11 +184,60 @@ function addCustom(field, listField) {
   form.value[field] = ''
 }
 
+/* ---------- 学期（周期课用） ---------- */
+const terms = ref([])
+const termsLoaded = ref(false)
+
+async function loadTerms() {
+  if (termsLoaded.value) return
+  try {
+    terms.value = pageItems(await lessonApi.terms())
+  } catch {
+    terms.value = []
+  } finally {
+    termsLoaded.value = true
+  }
+}
+
+const pickedTerm = computed(() => terms.value.find((t) => t.termId === form.value.termId) || null)
+
+function setScheduleType(t) {
+  form.value.scheduleType = t
+  if (t === 'WEEKLY') {
+    loadTerms().then(() => {
+      // 默认选今天所在、或最近一个还没结束的学期
+      if (!form.value.termId && terms.value.length) {
+        const today = todayPlain()
+        const cur =
+          terms.value.find((x) => x.startDate <= today && x.endDate >= today) ||
+          terms.value.find((x) => x.endDate >= today) ||
+          terms.value[0]
+        form.value.termId = cur.termId
+      }
+    })
+  }
+}
+
 async function create() {
   const f = form.value
   if (!f.title.trim()) {
     toast('请填写课程名称')
     return
+  }
+  const weekly = f.scheduleType === 'WEEKLY'
+  if (weekly) {
+    if (!f.termId) {
+      toast(terms.value.length ? '请选择学期' : '还没有学期，请先让管理员在运维台建学期')
+      return
+    }
+    if (!f.startTime) {
+      toast('请填写每周上课的开始时间')
+      return
+    }
+    if (f.startDate && f.endDate && f.startDate > f.endDate) {
+      toast('开始日期不能晚于结束日期')
+      return
+    }
   }
   if (!f.actionTypes.length) {
     toast('请至少选择一个训练动作')
@@ -189,14 +251,25 @@ async function create() {
       actionTypes: f.actionTypes,
       enabledCheckpoints: f.enabledCheckpoints.length ? f.enabledCheckpoints : undefined,
       gradeBand: f.gradeBand.trim() || undefined,
-      scheduledAt: fromLocalInput(f.scheduledAt) || undefined,
       durationMinutes: f.durationMinutes ? Number(f.durationMinutes) : undefined,
+      // 周期课不传 scheduledAt；起止日期不传则随学期
+      ...(weekly
+        ? {
+            scheduleType: 'WEEKLY',
+            termId: f.termId,
+            weekday: Number(f.weekday),
+            startTime: f.startTime,
+            startDate: f.startDate || undefined,
+            endDate: f.endDate || undefined,
+          }
+        : { scheduledAt: fromLocalInput(f.scheduledAt) || undefined }),
     })
     toast.ok('课程已创建')
     createOpen.value = false
     router.push(`/lessons/${lesson.lessonId}`)
   } catch (err) {
-    toast.err(errText(err, '创建失败'))
+    // 40000 时后端会说清是哪个排课字段不对，用它的原话
+    toast.err(err?.code === 40000 && err.message ? err.message : errText(err, '创建失败'))
   } finally {
     creating.value = false
   }
@@ -298,7 +371,14 @@ onMounted(() => {
                 <line x1="3.5" y1="9.5" x2="20.5" y2="9.5" stroke="#A1A1A6" stroke-width="1.8" />
               </svg>
               <span>
-                <template v-if="l.scheduledAt">{{ fmtDate(l.scheduledAt) }} {{ fmtWeekday(l.scheduledAt) }} {{ fmtTime(l.scheduledAt) }}</template>
+                <template v-if="isWeekly(l)">
+                  {{ scheduleText(l) }}
+                  <template v-if="l.nextOccurrence">
+                    · 下次 {{ l.nextOccurrence.date === todayPlain() ? '今天' : plainDateCn(l.nextOccurrence.date) }}
+                  </template>
+                  <template v-else> · 本学期无待上课次</template>
+                </template>
+                <template v-else-if="l.scheduledAt">{{ fmtDate(l.scheduledAt) }} {{ fmtWeekday(l.scheduledAt) }} {{ fmtTime(l.scheduledAt) }}</template>
                 <template v-else>未排课</template>
                 <template v-if="l.durationMinutes"> · {{ l.durationMinutes }} 分钟</template>
               </span>
@@ -344,7 +424,53 @@ onMounted(() => {
           <input v-model="form.gradeBand" class="txt" placeholder="如：初一 / 高二" />
         </div>
       </div>
-      <div class="two">
+      <div class="fld">
+        <label>上课方式</label>
+        <div class="seg">
+          <button type="button" :class="{ on: form.scheduleType === 'ONCE' }" @click="setScheduleType('ONCE')">单次课</button>
+          <button type="button" :class="{ on: form.scheduleType === 'WEEKLY' }" @click="setScheduleType('WEEKLY')">每周固定上课</button>
+        </div>
+      </div>
+      <template v-if="form.scheduleType === 'WEEKLY'">
+        <div class="fld">
+          <label>学期 <span class="req">*</span></label>
+          <select v-model="form.termId" class="txt">
+            <option value="" disabled>{{ termsLoaded ? (terms.length ? '选择学期' : '还没有学期') : '加载中…' }}</option>
+            <option v-for="t in terms" :key="t.termId" :value="t.termId">
+              {{ t.name }}（{{ plainDate(t.startDate) }} 至 {{ plainDate(t.endDate) }}）
+            </option>
+          </select>
+          <div v-if="termsLoaded && !terms.length" class="fhint">学期由管理员在「运维 · 学期」里维护。</div>
+        </div>
+        <div class="two">
+          <div class="fld">
+            <label>每周 <span class="req">*</span></label>
+            <select v-model.number="form.weekday" class="txt">
+              <option v-for="n in 7" :key="n" :value="n">{{ weekdayLabel(n) }}</option>
+            </select>
+          </div>
+          <div class="fld">
+            <label>开始时间 <span class="req">*</span></label>
+            <input v-model="form.startTime" type="time" class="txt" />
+          </div>
+        </div>
+        <div class="two">
+          <div class="fld">
+            <label>起始日期（不填随学期）</label>
+            <input v-model="form.startDate" type="date" class="txt" :min="pickedTerm?.startDate" :max="pickedTerm?.endDate" />
+          </div>
+          <div class="fld">
+            <label>结束日期（不填随学期）</label>
+            <input v-model="form.endDate" type="date" class="txt" :min="pickedTerm?.startDate" :max="pickedTerm?.endDate" />
+          </div>
+        </div>
+        <div class="fld">
+          <label>时长（分钟，10–240）</label>
+          <input v-model="form.durationMinutes" type="number" min="10" max="240" class="txt" />
+        </div>
+        <div class="fhint">节假日自动跳过，调休上班日按所补那天的课表上；单次补课或停课在课程详情的「课次」里调。</div>
+      </template>
+      <div v-else class="two">
         <div class="fld">
           <label>上课时间</label>
           <input v-model="form.scheduledAt" type="datetime-local" class="txt" />
@@ -420,6 +546,32 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.seg {
+  display: inline-flex;
+  background: var(--fill-2);
+  border-radius: 12px;
+  padding: 4px;
+  gap: 4px;
+}
+.seg button {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink-3);
+  border-radius: 9px;
+  padding: 8px 16px;
+}
+.seg button.on {
+  background: #fff;
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+.fhint {
+  font-size: 12px;
+  color: var(--gray-2);
+  line-height: 1.6;
+  margin-top: 6px;
+}
 .rp-q {
   background: var(--fill-2);
   border-radius: 14px;

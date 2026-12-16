@@ -45,8 +45,50 @@ export const opsTelemetryApi = {
   logs: (q = {}) => http.get('/api/ops/edge/telemetry/logs', { page: 0, size: 20, ...q }),
   /** 指标点分页。metricName 是精确名，dims 是自由维度对象 */
   metrics: (q = {}) => http.get('/api/ops/edge/telemetry/metrics', { page: 0, size: 20, ...q }),
-  /** 进程运行记录分页。一条 = 一次进程从拉起到退出 */
+  /** 进程运行记录分页。一条 = 一次进程从拉起到退出。status 可逗号分隔写多个 */
   runs: (q = {}) => http.get('/api/ops/edge/telemetry/runs', { page: 0, size: 20, ...q }),
+  /** 首屏卡片单独刷新 */
+  brief: (windowHours = 24) => http.get('/api/ops/edge/telemetry/brief', { windowHours }),
+  /** 高频错误。level: ERROR | WARN；每项的 sampleLogId 直接给 logDetail 用 */
+  errorsTop: ({ edgeId, level, windowHours = 24, limit = 10 } = {}) =>
+    http.get('/api/ops/edge/telemetry/errors/top', { edgeId, level, windowHours, limit }),
+  /** 日志详情，含完整堆栈 */
+  logDetail: (id) => http.get(`/api/ops/edge/telemetry/logs/${id}`),
+  /** 进程运行详情 + 最近日志 */
+  runDetail: (runId, recentLogs = 50) =>
+    http.get(`/api/ops/edge/telemetry/runs/${runId}`, { recentLogs }),
+  /** 设备详情页的指标当前值 */
+  metricsLatest: (edgeId, windowMinutes = 30) =>
+    http.get('/api/ops/edge/telemetry/metrics/latest', { edgeId, windowMinutes }),
+  /** 趋势。from/to 带偏移的 ISO；查询串里的 + 由 URLSearchParams 自动编码成 %2B */
+  metricsSeries: ({ edgeId, metricName, from, to, bucketSeconds } = {}) =>
+    http.get('/api/ops/edge/telemetry/metrics/series', { edgeId, metricName, from, to, bucketSeconds }),
+}
+
+/** 运行状态筛选的两个常用组合（文档给定） */
+export const RUN_STATUS_FAILED = 'FAILED,TIMEOUT,START_FAILED,INTERRUPTED'
+export const RUN_STATUS_ACTIVE = 'STARTING,RUNNING'
+
+/**
+ * 趋势点取值：名字以 .total / .count 结尾的是累计值，取 last，不要取 avg。
+ */
+export function seriesValue(metricName, point) {
+  if (!point) return null
+  const cumulative = /\.(total|count)$/.test(metricName || '')
+  const v = cumulative ? point.last ?? point.value : point.avg ?? point.value ?? point.last
+  return v === null || v === undefined ? null : Number(v)
+}
+
+/** 带偏移的本地 ISO 时间，如 2026-12-02T08:00:00+08:00（接口要的格式） */
+export function isoWithOffset(d = new Date()) {
+  const p2 = (n) => String(Math.abs(n)).padStart(2, '0')
+  const off = -d.getTimezoneOffset()
+  const sign = off >= 0 ? '+' : '-'
+  return (
+    `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}` +
+    `T${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}` +
+    `${sign}${p2(Math.trunc(off / 60))}:${p2(off % 60)}`
+  )
 }
 
 /**
@@ -162,6 +204,8 @@ const RUN_STATUS = {
   CRASHED: { label: '崩溃', tone: 'danger' },
   KILLED: { label: '被终止', tone: 'warn' },
   TIMEOUT: { label: '超时', tone: 'warn' },
+  START_FAILED: { label: '启动失败', tone: 'danger' },
+  INTERRUPTED: { label: '被中断', tone: 'warn' },
 }
 
 export function runStatusLabel(status) {

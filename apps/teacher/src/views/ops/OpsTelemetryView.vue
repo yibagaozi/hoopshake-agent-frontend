@@ -12,6 +12,8 @@ import {
   num,
   opsApi,
   opsTelemetryApi,
+  RUN_STATUS_ACTIVE,
+  RUN_STATUS_FAILED,
   runStatusLabel,
   runStatusTone,
 } from '@hoopshake/core'
@@ -105,6 +107,7 @@ async function loadDevices() {
 }
 
 async function loadSummary() {
+  loadTopErrors()
   loadingSummary.value = true
   try {
     summary.value = await opsTelemetryApi.summary({
@@ -206,9 +209,106 @@ function drillToRun(runId) {
   loadLogs(0)
 }
 
-function openDetail(row, kind) {
+/* ---------- 高频错误（增量包 E） ---------- */
+const topLevel = ref('ERROR')
+const topErrors = ref([])
+const topLoading = ref(false)
+
+async function loadTopErrors() {
+  topLoading.value = true
+  try {
+    const res = await opsTelemetryApi.errorsTop({
+      edgeId: edgeId.value,
+      level: topLevel.value,
+      windowHours: windowHours.value,
+      limit: 10,
+    })
+    topErrors.value = Array.isArray(res) ? res : res?.items || res?.content || []
+  } catch {
+    topErrors.value = []
+  } finally {
+    topLoading.value = false
+  }
+}
+
+function setTopLevel(lv) {
+  if (topLevel.value === lv) return
+  topLevel.value = lv
+  loadTopErrors()
+}
+
+/** 高频错误点进去：sampleLogId 直接拿去查日志详情（含完整堆栈） */
+function openSample(e) {
+  if (!e.sampleLogId) return
+  openDetail({ eventId: e.sampleLogId, id: e.sampleLogId, level: topLevel.value, message: e.message }, 'log')
+}
+
+/* ---------- 设备在线状态：离线设备最后报成运行中的进程不会再更新 ---------- */
+const healthOf = computed(() => new Map(devices.value.map((d) => [d.deviceId, d.health])))
+
+/** 设备不在线时，它报成运行中的进程状态其实已经不可信，显示「状态未知」 */
+function runIsStale(r) {
+  const st = String(r?.status || '').toUpperCase()
+  if (st !== 'RUNNING' && st !== 'STARTING') return false
+  const id = r.edgeId || r.deviceId
+  const h = id ? healthOf.value.get(id) : null
+  return !!h && h !== 'ONLINE'
+}
+
+function runLabel(r) {
+  return runIsStale(r) ? '状态未知' : runStatusLabel(r.status)
+}
+
+function runTone(r) {
+  return runIsStale(r) ? 'muted' : runStatusTone(r.status)
+}
+
+/** 进程段的两个快捷筛选 */
+function quickRuns(kind) {
+  runQ.status = kind === 'failed' ? RUN_STATUS_FAILED : kind === 'active' ? RUN_STATUS_ACTIVE : ''
+  loadRuns(0)
+}
+const runQuick = computed(() =>
+  runQ.status === RUN_STATUS_FAILED ? 'failed' : runQ.status === RUN_STATUS_ACTIVE ? 'active' : runQ.status ? 'custom' : 'all',
+)
+
+/* ---------- 明细：列表里的行不一定带全字段，打开时补拉详情 ---------- */
+const detailLoading = ref(false)
+const runLogs = ref([])
+
+/*
+ * 用序号判断「回来的详情是不是还属于当前打开的这条」。
+ * 不能写 detail.value === row：赋给 ref 之后读出来的是响应式代理，
+ * 和原对象永远不相等，详情就永远合并不进来。
+ */
+let detailSeq = 0
+
+async function openDetail(row, kind) {
+  const seq = ++detailSeq
   detail.value = row
   detailKind.value = kind
+  runLogs.value = []
+  detailLoading.value = true
+  try {
+    if (kind === 'log') {
+      const id = row.id || row.eventId
+      if (id) {
+        const full = await opsTelemetryApi.logDetail(id)
+        if (seq === detailSeq && detail.value && full) detail.value = { ...row, ...full }
+      }
+    } else if (kind === 'run' && row.runId) {
+      const full = await opsTelemetryApi.runDetail(row.runId, 30)
+      if (seq === detailSeq && detail.value && full) {
+        const run = full.run || full
+        detail.value = { ...row, ...run }
+        runLogs.value = full.recentLogs || full.logs || []
+      }
+    }
+  } catch {
+    // 详情接口不可用就用列表里那份，不打断
+  } finally {
+    if (seq === detailSeq) detailLoading.value = false
+  }
 }
 
 /** attrs / dims 都是自由对象，键名随固件版本变，拿到什么显示什么 */
@@ -358,11 +458,64 @@ onMounted(() => {
                   <b>{{ r.processName || r.processType || r.runId }}</b>
                   <i>{{ r.runId }}</i>
                 </span>
-                <span><span class="pill" :class="runStatusTone(r.status)">{{ runStatusLabel(r.status) }}</span></span>
+                <span><span class="pill" :class="runTone(r)" :title="runIsStale(r) ? '设备已离线，这个进程最后报的是运行中，之后没再更新' : ''">{{ runLabel(r) }}</span></span>
                 <span class="mono sm">{{ r.startedAt ? fmtDateTime(r.startedAt) : '—' }}</span>
                 <span class="sm">{{ fmtDurationMs(r.durationMs) }}</span>
                 <span class="mono sm" :class="{ bad: r.exitCode }">{{ r.exitCode ?? '—' }}</span>
               </div>
+            </div>
+          </div>
+
+          <!-- 按设备统计（summary 新增；老后端没有就不显示） -->
+          <template v-if="(summary?.byDevice || summary?.devices || []).length">
+            <div class="sec-label" style="margin-top: 24px">按设备</div>
+            <div class="panel" style="overflow: hidden">
+              <div class="gtable" style="--cols: 1.6fr 0.8fr 0.8fr 0.8fr 0.8fr 1.2fr">
+                <div class="thead">
+                  <span>设备</span><span>错误</span><span>告警</span><span>失败运行</span><span>运行中</span><span>最近上报</span>
+                </div>
+                <div v-for="d in summary.byDevice || summary.devices" :key="d.edgeId || d.deviceId" class="trow">
+                  <span class="mono sm">{{ d.edgeId || d.deviceId }}</span>
+                  <span class="mono" :class="{ bad: (d.errorLogs ?? d.errors) > 0 }">{{ num(d.errorLogs ?? d.errors) }}</span>
+                  <span class="mono">{{ num(d.warnLogs ?? d.warns) }}</span>
+                  <span class="mono" :class="{ bad: d.failedRuns > 0 }">{{ num(d.failedRuns) }}</span>
+                  <span class="mono">{{ num(d.runningRuns) }}</span>
+                  <span class="mono sm">{{ d.lastReportedAt || d.lastSeenAt ? fmtDateTime(d.lastReportedAt || d.lastSeenAt) : '—' }}</span>
+                </div>
+              </div>
+            </div>
+          </template>
+
+          <!-- 高频错误：同一条错误反复出现时比逐条翻日志快得多 -->
+          <div class="sec-head" style="margin-top: 24px">
+            <span class="sec-label" style="margin: 0">高频{{ topLevel === 'ERROR' ? '错误' : '告警' }}</span>
+            <div class="chips">
+              <button class="chip" :class="{ on: topLevel === 'ERROR' }" @click="setTopLevel('ERROR')">ERROR</button>
+              <button class="chip" :class="{ on: topLevel === 'WARN' }" @click="setTopLevel('WARN')">WARN</button>
+            </div>
+          </div>
+          <div class="panel" style="overflow: hidden">
+            <div v-if="topLoading" style="padding: 16px 20px"><div class="skeleton" style="height: 60px"></div></div>
+            <div v-else-if="!topErrors.length" class="empty-hint">窗口内没有 {{ topLevel }} 级日志</div>
+            <div
+              v-for="(e, i) in topErrors"
+              v-else
+              :key="i"
+              class="top-row"
+              :class="{ clickable: e.sampleLogId }"
+              @click="openSample(e)"
+            >
+              <span class="top-n mono">{{ num(e.count) }}<i>次</i></span>
+              <div class="top-mid">
+                <div class="er-msg">{{ e.message || e.errorMessage || e.errorClass || '—' }}</div>
+                <div class="top-sub mono">
+                  <template v-if="e.errorClass">{{ e.errorClass }} · </template>
+                  {{ e.source || e.logger || '' }}
+                  <template v-if="e.edgeCount || e.devices"> · {{ e.edgeCount || e.devices }} 台设备</template>
+                  <template v-if="e.lastAt || e.lastOccurredAt"> · 最近 {{ fmtDateTime(e.lastAt || e.lastOccurredAt) }}</template>
+                </div>
+              </div>
+              <span v-if="e.sampleLogId" class="chev">›</span>
             </div>
           </div>
 
@@ -511,9 +664,14 @@ onMounted(() => {
 
       <!-- ============ 进程 ============ -->
       <template v-else>
+        <div class="chips" style="margin-bottom: 14px">
+          <button class="chip" :class="{ on: runQuick === 'all' }" @click="quickRuns('all')">全部</button>
+          <button class="chip" :class="{ on: runQuick === 'failed' }" @click="quickRuns('failed')">失败</button>
+          <button class="chip" :class="{ on: runQuick === 'active' }" @click="quickRuns('active')">运行中</button>
+        </div>
         <div class="panel filters">
           <div class="f-grid">
-            <label class="f"><span>状态</span><input v-model="runQ.status" class="f-in" placeholder="如 RUNNING / FAILED" @keyup.enter="loadRuns(0)" /></label>
+            <label class="f"><span>状态（可逗号分隔多个）</span><input v-model="runQ.status" class="f-in" placeholder="如 FAILED,TIMEOUT" @keyup.enter="loadRuns(0)" /></label>
             <label class="f"><span>起</span><input v-model="runQ.from" type="datetime-local" class="f-in" /></label>
             <label class="f"><span>止</span><input v-model="runQ.to" type="datetime-local" class="f-in" /></label>
             <template v-if="advOpen">
@@ -546,7 +704,7 @@ onMounted(() => {
                 <b class="sm">{{ r.processName || r.processType || '—' }}</b>
                 <i>{{ r.runId }}</i>
               </span>
-              <span><span class="pill" :class="runStatusTone(r.status)">{{ runStatusLabel(r.status) }}</span></span>
+              <span><span class="pill" :class="runTone(r)" :title="runIsStale(r) ? '设备已离线，这个进程最后报的是运行中，之后没再更新' : ''">{{ runLabel(r) }}</span></span>
               <span class="mono sm">{{ r.startedAt ? fmtDateTime(r.startedAt) : '—' }}</span>
               <span class="sm">{{ fmtDurationMs(r.durationMs) }}</span>
               <span class="mono sm" :class="{ bad: r.exitCode }">{{ r.exitCode ?? '—' }}</span>
@@ -565,6 +723,7 @@ onMounted(() => {
       :title="detailKind === 'log' ? '日志明细' : detailKind === 'metric' ? '指标明细' : '进程明细'"
       @close="detail = null"
     >
+      <div v-if="detailLoading" class="d-loading">正在加载完整明细…</div>
       <template v-if="detailKind === 'log' && detail">
         <div class="d-top">
           <span class="pill" :class="logLevelTone(detail.level)">{{ detail.level || '—' }}</span>
@@ -639,8 +798,18 @@ onMounted(() => {
             </template>
           </div>
         </template>
+        <template v-if="runLogs.length">
+          <div class="sec-label" style="margin-top: 18px">最近日志</div>
+          <div class="run-logs">
+            <div v-for="(l, i) in runLogs" :key="l.eventId || l.id || i" class="rl">
+              <span class="pill" :class="logLevelTone(l.level)">{{ l.level }}</span>
+              <span class="mono sm">{{ l.occurredAt ? fmtDateTime(l.occurredAt) : '' }}</span>
+              <span class="rl-msg">{{ l.message || l.errorMessage }}</span>
+            </div>
+          </div>
+        </template>
         <div v-if="detail.runId" style="margin-top: 20px">
-          <button class="btn sm" @click="drillToRun(detail.runId); detail = null">查这次运行的日志</button>
+          <button class="btn sm" @click="drillToRun(detail.runId); detail = null">查这次运行的全部日志</button>
         </div>
       </template>
     </Modal>
@@ -648,6 +817,78 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.top-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 13px 20px;
+  border-bottom: 1px solid var(--divider);
+}
+.top-row:last-child {
+  border-bottom: none;
+}
+.top-row.clickable {
+  cursor: pointer;
+}
+.top-row.clickable:hover {
+  background: var(--panel-soft);
+}
+.top-n {
+  flex: none;
+  width: 64px;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--danger);
+}
+.top-n i {
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--gray-2);
+  margin-left: 2px;
+}
+.top-mid {
+  flex: 1;
+  min-width: 0;
+}
+.top-sub {
+  font-size: 11px;
+  color: var(--gray-2);
+  margin-top: 4px;
+}
+.chev {
+  color: var(--gray-3);
+  font-size: 18px;
+}
+.run-logs {
+  max-height: 240px;
+  overflow: auto;
+  background: var(--fill-2);
+  border-radius: 12px;
+  padding: 8px 10px;
+}
+.rl {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 0;
+  font-size: 12px;
+}
+.rl-msg {
+  color: var(--ink-2);
+  word-break: break-word;
+}
+.d-loading {
+  font-size: 12px;
+  color: var(--gray-2);
+  margin-bottom: 10px;
+}
 .dev-pick {
   display: flex;
   align-items: center;

@@ -1,6 +1,6 @@
 <script setup>
 // 四个操作台页面共用的常驻状态条。
-import { computed } from "vue";
+import { computed, watch } from "vue";
 import { useRouter } from "vue-router";
 import AppLogo from "./AppLogo.vue";
 import LessonPicker from "./LessonPicker.vue";
@@ -66,6 +66,55 @@ const chips = computed(() => [
   },
 ]);
 
+/* ---------- 课次（增量包 B）：session 带 occurrenceId / occurrenceDate ---------- */
+const occurrence = computed(() => {
+  const ses = edge.session;
+  if (!ses?.occurrenceId && !ses?.occurrenceDate) return null;
+  const d = String(ses.occurrenceDate || "").slice(0, 10);
+  const t = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  const today = `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())}`;
+  // 第几次课：选课列表里那门课的 nextOccurrence 正好是这一次时才知道
+  const l = auth.lessons.find((x) => x.lessonId === edge.lesson?.lessonId);
+  const seq = l?.nextOccurrence?.occurrenceId === ses.occurrenceId ? l.nextOccurrence.seqNo : null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d);
+  const when = d === today ? "今天" : m ? `${Number(m[2])}月${Number(m[3])}日` : "";
+  return { text: `${when}${seq ? ` 第 ${seq} 次课` : " 的课次"}`, title: `课次 ${ses.occurrenceId || ""}，同一课次可能有多段录制` };
+});
+
+// 「第几次课」要从课程列表里的 nextOccurrence 拿；列表原来只在打开选课菜单时才拉，
+// 刷新页面后顶部就只剩「今天 的课次」。有课次又没列表时后台拉一次。
+watch(
+  () => [edge.session?.occurrenceId, auth.signedIn],
+  ([occId, signedIn]) => {
+    if (occId && signedIn && !auth.lessons.length) auth.loadLessons();
+  },
+  { immediate: true },
+);
+
+/* ---------- 待上传（增量包 D） ---------- */
+const outbox = computed(() => {
+  const o = edge.outbox;
+  if (!o || o.enabled === false) return null;
+  const pending = Number(o.pending) || 0;
+  const dead = Number(o.dead) || 0;
+  if (!pending && !dead) return null;
+  const failing = pending > 0 && Number(o.consecutiveFailures) > 0;
+  return {
+    pending,
+    dead,
+    tone: dead > 0 ? "bad" : failing ? "warn" : "ok",
+    label: pending ? `待上传 ${pending}` : `被拒 ${dead}`,
+    title: [
+      failing ? `云端暂不可达，数据已保存在本机，恢复后自动上传${o.lastError ? `（${o.lastError}）` : ""}` : "",
+      !failing && pending ? "正在上传到云端" : "",
+      dead ? `有 ${dead} 条数据被云端拒收，需要运维排查` : "",
+    ]
+      .filter(Boolean)
+      .join("；"),
+  };
+});
+
 function signOut() {
   auth.signOut();
   router.push("/login");
@@ -77,6 +126,7 @@ function signOut() {
     <div class="left">
       <AppLogo :size="28" />
       <LessonPicker />
+      <span v-if="occurrence" class="occ" :title="occurrence.title">{{ occurrence.text }}</span>
       <div class="timer">
         <span class="lab">上课</span>
         <span class="mono val">{{ clock(edge.elapsedSeconds) }}</span>
@@ -87,6 +137,11 @@ function signOut() {
       <button v-for="c in chips" :key="c.key" class="chip" :title="c.title">
         <span class="dot" :class="c.tone" />
         <span class="mono">{{ c.label }}</span>
+      </button>
+
+      <button v-if="outbox" class="chip" :title="outbox.title">
+        <span class="dot" :class="outbox.tone" />
+        <span class="mono">{{ outbox.label }}</span>
       </button>
 
       <button v-if="warnCount" class="warn" @click="router.push('/console/record')">
@@ -105,6 +160,16 @@ function signOut() {
 </template>
 
 <style scoped>
+.occ {
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--brand-deep);
+  background: var(--brand-bg);
+  border-radius: 99px;
+  padding: 4px 10px;
+  white-space: nowrap;
+}
 .build {
   flex: none;
   font-size: 11px;

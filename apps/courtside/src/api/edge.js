@@ -1,6 +1,6 @@
 // 场边主机本机接口。页面由 edge 托管，用同源相对路径，开发时由 vite 代理转发。
 
-import { request } from "./http.js";
+import { ApiError, request } from "./http.js";
 
 const BASE = "/local";
 
@@ -105,6 +105,30 @@ export const processSession = (sessionId) => post(`/session/${sessionId}/process
 /** 手动把已跑好的 cloud/ingest.json 直接出云，不跑批处理；交接文件不存在 → 40915 */
 export const publishSession = (sessionId) => post(`/session/${sessionId}/publish`);
 
+/* ---------- 存储（增量包 A） ---------- */
+
+/**
+ * 存储状态。带 retentionDays 时是「按这个天数清理会怎样」的预览，policy.preview 为 true，
+ * 不真删。
+ */
+export const getStorage = (retentionDays) =>
+  get(`/storage${retentionDays ? `?retentionDays=${encodeURIComponent(retentionDays)}` : ""}`);
+
+/** 立即清理。返回删除的录制数、文件数、字节数与清理后剩余空间 */
+export const cleanupStorage = (retentionDays) =>
+  post(`/storage/cleanup${retentionDays ? `?retentionDays=${encodeURIComponent(retentionDays)}` : ""}`);
+
+/** 设置/取消某段录制的「保留」。保留的不会被清理 */
+export const keepSession = (sessionId, keep) =>
+  request(`${BASE}/storage/sessions/${encodeURIComponent(sessionId)}/keep?keep=${keep ? "true" : "false"}`, {
+    method: "PUT",
+  });
+
+/* ---------- 待上传队列（增量包 D） ---------- */
+
+/** {enabled, pending, delivered, dead, dropped, consecutiveFailures, nextAttemptAt, lastError} */
+export const getOutbox = () => get("/outbox");
+
 /* ---------- 名单 ---------- */
 
 /** 本地缓存名单，断网可用。非文档端点，取不到时名单面板留空即可 */
@@ -135,7 +159,55 @@ export const startEnroll = (session, opts = {}) =>
     ...(opts.seconds ? { seconds: opts.seconds } : {}),
     ...(opts.sampleHz ? { sampleHz: opts.sampleHz } : {}),
     ...(opts.expectedPersons ? { expectedPersons: opts.expectedPersons } : {}),
+    // 用导入目录里已有的视频注册（增量包 A），取值为 getEnrollVideos 返回的 video
+    ...(opts.video ? { video: opts.video } : {}),
   });
+
+/** 导入目录里可用的视频：[{ video, sizeBytes, modifiedAt }] */
+export const getEnrollVideos = () => get("/enroll/videos");
+
+/**
+ * 上传一段视频并立即开始注册（multipart，单个文件最大 4GB）。
+ *
+ * 用 XHR 而不是 fetch：fetch 拿不到上传进度，几个 G 的文件没有进度条
+ * 老师会以为卡死了。返回值与 startEnroll 一样是注册运行状态，之后照样轮询 status。
+ *
+ * @param {File} file
+ * @param {string} session  = lessonId
+ * @param {{seconds?: number, sampleHz?: number, expectedPersons?: number}} [opts]
+ * @param {(loaded: number, total: number) => void} [onProgress]
+ * @returns {{ promise: Promise<any>, abort: () => void }}
+ */
+export function importEnrollVideo(file, session, opts = {}, onProgress) {
+  const xhr = new XMLHttpRequest();
+  const promise = new Promise((resolve, reject) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("session", session);
+    if (opts.seconds) fd.append("seconds", String(opts.seconds));
+    if (opts.sampleHz) fd.append("sampleHz", String(opts.sampleHz));
+    if (opts.expectedPersons) fd.append("expectedPersons", String(opts.expectedPersons));
+    xhr.open("POST", `${BASE}/enroll/import`);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onProgress?.(e.loaded, e.total);
+    };
+    xhr.onerror = () => reject(new ApiError(0, "上传中断，请检查网络后重试"));
+    xhr.onabort = () => reject(new ApiError(0, "已取消上传"));
+    xhr.onload = () => {
+      let env = null;
+      try {
+        env = JSON.parse(xhr.responseText);
+      } catch {
+        // 413 之类可能没有信封
+      }
+      if (env && env.code === 0) return resolve(env.data);
+      if (env) return reject(new ApiError(env.code, env.message, env.data));
+      reject(new ApiError(xhr.status, xhr.status === 413 ? "文件太大，单个视频最大 4GB" : `HTTP ${xhr.status}`));
+    };
+    xhr.send(fd);
+  });
+  return { promise, abort: () => xhr.abort() };
+}
 
 /**
  * 采集状态轮询。state ∈ RUNNING / SUCCEEDED / FAILED / NONE。

@@ -18,6 +18,35 @@ const form = ref({ lessonId: "", title: "", classCode: "" });
 
 const title = computed(() => edge.lessonLabel || "未选课程");
 
+/* ---------- 周期课的课次（增量包 B） ---------- */
+const p2 = (n) => String(n).padStart(2, "0");
+const now = new Date();
+const today = `${now.getFullYear()}-${p2(now.getMonth() + 1)}-${p2(now.getDate())}`;
+const WD = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+
+const isWeekly = (l) => l?.scheduleType === "WEEKLY";
+/** 纯日期，不做时区换算 */
+const occDate = (l) => String(l?.nextOccurrence?.date || "").slice(0, 10);
+const hasToday = (l) => isWeekly(l) && occDate(l) === today;
+
+function occText(l) {
+  if (!isWeekly(l)) return "";
+  if (!l.nextOccurrence) return "本学期没有待上的课次";
+  if (hasToday(l)) return `今天 第 ${l.nextOccurrence.seqNo} 次课`;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(occDate(l));
+  if (!m) return "";
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return `下次 ${Number(m[2])}月${Number(m[3])}日 ${WD[d.getDay()]}`;
+}
+
+/** 今天有课的排前面，其余保持原顺序 */
+const sortedLessons = computed(() =>
+  auth.lessons
+    .map((l, i) => ({ l, i }))
+    .sort((a, b) => Number(hasToday(b.l)) - Number(hasToday(a.l)) || a.i - b.i)
+    .map((x) => x.l),
+);
+
 async function toggle() {
   open.value = !open.value;
   message.value = "";
@@ -31,6 +60,13 @@ async function toggle() {
 }
 
 async function pick(lesson) {
+  // 周期课今天没有排课：开始录制后会记为一次临时课次，先让老师确认
+  if (isWeekly(lesson) && !hasToday(lesson)) {
+    const ok = confirm(
+      `「${lesson.title}」今天没有排课（${occText(lesson)}）。\n选这门课并开始录制的话，会记为一次临时课次。继续？`,
+    );
+    if (!ok) return;
+  }
   busy.value = true;
   message.value = "";
   try {
@@ -74,10 +110,11 @@ async function submitManual() {
         <div v-else-if="busy" class="hint">加载中…</div>
         <div v-else-if="!auth.lessons.length" class="hint">暂无待上课程</div>
         <ul v-else class="list">
-          <li v-for="l in auth.lessons" :key="l.lessonId">
-            <button class="item" :disabled="busy" @click="pick(l)">
+          <li v-for="l in sortedLessons" :key="l.lessonId">
+            <button class="item" :class="{ today: hasToday(l) }" :disabled="busy" @click="pick(l)">
               <span class="name">{{ l.title }}</span>
               <span class="meta mono">{{ l.classCode }} · {{ l.status }}</span>
+              <span v-if="isWeekly(l)" class="occ" :class="{ hot: hasToday(l) }">{{ occText(l) }}</span>
             </button>
           </li>
         </ul>
@@ -98,6 +135,16 @@ async function submitManual() {
 </template>
 
 <style scoped>
+.occ {
+  display: block;
+  font-size: 12px;
+  color: var(--ink-5);
+  margin-top: 3px;
+}
+.occ.hot {
+  color: var(--brand-deep);
+  font-weight: 600;
+}
 .picker {
   position: relative;
 }

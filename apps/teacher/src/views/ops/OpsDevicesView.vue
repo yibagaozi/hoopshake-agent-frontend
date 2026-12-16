@@ -8,7 +8,10 @@ import {
   fmtDateTime,
   isCode,
   num,
+  isoWithOffset,
   opsApi,
+  opsTelemetryApi,
+  seriesValue,
 } from '@hoopshake/core'
 import { toast } from '../../toast.js'
 import Modal from '../../components/Modal.vue'
@@ -50,6 +53,9 @@ async function openDetail(d) {
   detailOpen.value = true
   detailLoading.value = true
   detail.value = d
+  seriesName.value = ''
+  series.value = []
+  loadLatest(d.deviceId)
   try {
     detail.value = await opsApi.device(d.deviceId)
   } catch (err) {
@@ -65,11 +71,131 @@ async function openDetail(d) {
   }
 }
 
-/** metrics 是自由对象，键名随固件版本变，所以按拿到什么显示什么 */
-const metricRows = computed(() => {
+/* ---------- 心跳指标（增量包 E：场边现在会发心跳） ---------- */
+
+const GB = 1024 ** 3
+const fmtBytes = (b) => (b === null || b === undefined ? '—' : `${(Number(b) / GB).toFixed(1)} GB`)
+const list = (v) => (Array.isArray(v) ? (v.length ? v.join('、') : '无') : v ?? '—')
+const REC_STATUS = { IDLE: '空闲', READY: '已选课待开始', RECORDING: '录制中', PAUSED: '已暂停', ENDED: '已下课' }
+
+/**
+ * 认识的字段按含义分组显示；不认识的放到最后原样列出（固件新加的字段也看得到）。
+ */
+const KNOWN = {
+  课堂: [
+    ['lessonTitle', '当前课程', (v, m) => v || m.lessonId || '未选课'],
+    ['sessionId', '当前录制', (v) => (v ? String(v).slice(0, 8) : '无')],
+    ['sessionStartedAt', '开始于', (v) => (v ? fmtDateTime(v) : '—')],
+  ],
+  机位: [
+    ['camerasOnline', '在线', (v, m) => `${v ?? '—'} / ${m.camerasTotal ?? '—'}`],
+    ['camerasOffline', '离线机位', list],
+    ['camerasNoSignal', '在线但黑屏', list],
+    ['mediamtx', '推流服务', (v) => v ?? '—'],
+    ['captureRecording', '正在录', (v) => (v === true ? '是' : v === false ? '否' : '—')],
+  ],
+  磁盘: [
+    ['diskFreeBytes', '剩余', (v, m) => `${fmtBytes(v)} / ${fmtBytes(m.diskTotalBytes)}`],
+    ['diskFreePercent', '剩余比例', (v) => (v === null || v === undefined ? '—' : `${Number(v).toFixed(1)}%`)],
+    ['recordableMinutes', '还能录', (v) => (v === null || v === undefined ? '—' : `${Math.round(v)} 分钟`)],
+  ],
+  算法: [
+    ['cvState', '进程状态', (v) => v ?? '—'],
+    ['cvSession', '会话', (v) => (v ? String(v).slice(0, 12) : '—')],
+    ['cvRestartCount', '重启次数', (v) => v ?? '—'],
+    ['cvWsConnected', '推流连接', (v) => (v === true ? '已连' : v === false ? '断开' : '—')],
+  ],
+  场边程序: [
+    ['cpuPercent', 'CPU', (v) => (v === null || v === undefined ? '—' : `${Number(v).toFixed(0)}%`)],
+    ['heapUsedBytes', '内存', (v, m) => `${fmtBytes(v)} / ${fmtBytes(m.heapMaxBytes)}`],
+    ['uptimeSeconds', '已运行', (v) => (v === null || v === undefined ? '—' : `${(v / 3600).toFixed(1)} 小时`)],
+    ['telemetryPending', '遥测积压', (v) => v ?? '—'],
+    ['telemetryDropped', '遥测丢弃', (v) => v ?? '—'],
+  ],
+}
+const SIDE_KEYS = new Set(['camerasTotal', 'diskTotalBytes', 'heapMaxBytes', 'lessonId', 'sessionLessonId'])
+
+const metricGroups = computed(() => {
   const m = detail.value?.metrics
   if (!m || typeof m !== 'object') return []
-  return Object.entries(m).map(([k, v]) => ({ k, v: typeof v === 'object' ? JSON.stringify(v) : String(v) }))
+  const used = new Set(SIDE_KEYS)
+  const groups = []
+  for (const [name, fields] of Object.entries(KNOWN)) {
+    const rows = fields
+      .filter(([k]) => k in m)
+      .map(([k, label, f]) => {
+        used.add(k)
+        return { k, label, v: f(m[k], m) }
+      })
+    if (rows.length) groups.push({ name, rows })
+  }
+  const rest = Object.entries(m)
+    .filter(([k]) => !used.has(k))
+    .map(([k, v]) => ({ k, label: k, v: typeof v === 'object' ? JSON.stringify(v) : String(v) }))
+  if (rest.length) groups.push({ name: '其他', rows: rest, raw: true })
+  return groups
+})
+
+/** 心跳里的录制状态 */
+const recStatus = computed(() => {
+  const r = detail.value?.reportedStatus
+  return r ? REC_STATUS[r] || r : ''
+})
+
+/* 指标当前值与趋势 */
+const latest = ref([])
+const seriesName = ref('')
+const series = ref([])
+const seriesLoading = ref(false)
+
+async function loadLatest(deviceId) {
+  latest.value = []
+  try {
+    const res = await opsTelemetryApi.metricsLatest(deviceId, 30)
+    latest.value = Array.isArray(res) ? res : res?.items || res?.metrics || []
+    if (!seriesName.value && latest.value.length) pickSeries(latest.value[0].metricName)
+  } catch {
+    latest.value = []
+  }
+}
+
+async function pickSeries(name) {
+  seriesName.value = name
+  if (!name || !detail.value?.deviceId) return
+  seriesLoading.value = true
+  try {
+    const to = new Date()
+    const from = new Date(to.getTime() - 6 * 3600 * 1000)
+    const res = await opsTelemetryApi.metricsSeries({
+      edgeId: detail.value.deviceId,
+      metricName: name,
+      from: isoWithOffset(from),
+      to: isoWithOffset(to),
+      bucketSeconds: 300,
+    })
+    const pts = Array.isArray(res) ? res : res?.points || res?.buckets || []
+    // .total / .count 结尾的是累计值，取 last，不要取 avg
+    series.value = pts.map((p) => seriesValue(name, p)).filter((v) => v !== null)
+  } catch {
+    series.value = []
+  } finally {
+    seriesLoading.value = false
+  }
+}
+
+const sparkPath = computed(() => {
+  const v = series.value
+  if (v.length < 2) return ''
+  const min = Math.min(...v)
+  const max = Math.max(...v)
+  const span = max - min || 1
+  return v
+    .map((y, i) => `${i ? 'L' : 'M'}${((i / (v.length - 1)) * 300).toFixed(1)},${(56 - ((y - min) / span) * 50).toFixed(1)}`)
+    .join(' ')
+})
+const seriesRange = computed(() => {
+  const v = series.value
+  return v.length ? { min: Math.min(...v), max: Math.max(...v), last: v[v.length - 1] } : null
 })
 
 onMounted(() => {
@@ -185,24 +311,87 @@ onBeforeUnmount(() => clearInterval(timer))
           </button>
         </div>
 
+        <!-- lastError 只在录制中机位离线、磁盘低于 5%、算法停了重启时有值，正常为空 -->
         <div v-if="detail.lastError" class="err-box">
-          <div class="eb-t">最近一次错误</div>
+          <div class="eb-t">当前告警</div>
           <div class="eb-s">{{ detail.lastError }}</div>
         </div>
 
-        <div class="sec-label" style="margin-top: 20px">设备指标</div>
-        <div v-if="!metricRows.length" class="empty-hint" style="padding: 18px">本次心跳未携带指标</div>
-        <div v-else class="kv">
-          <template v-for="m in metricRows" :key="m.k">
-            <span class="mono">{{ m.k }}</span><b class="mono">{{ m.v }}</b>
-          </template>
+        <div v-if="recStatus" class="rec-line">录制状态：<b>{{ recStatus }}</b></div>
+
+        <div class="sec-label" style="margin-top: 20px">心跳指标</div>
+        <div v-if="!metricGroups.length" class="empty-hint" style="padding: 18px">本次心跳未携带指标</div>
+        <div v-for="g in metricGroups" :key="g.name" class="mgroup">
+          <div class="mg-name">{{ g.name }}</div>
+          <div class="kv">
+            <template v-for="m in g.rows" :key="m.k">
+              <span :class="{ mono: g.raw }">{{ m.label }}</span><b class="mono">{{ m.v }}</b>
+            </template>
+          </div>
         </div>
+
+        <template v-if="latest.length">
+          <div class="sec-label" style="margin-top: 20px">指标趋势（近 6 小时）</div>
+          <div class="chips" style="margin-bottom: 10px">
+            <button
+              v-for="m in latest"
+              :key="m.metricName"
+              class="chip"
+              :class="{ on: seriesName === m.metricName }"
+              @click="pickSeries(m.metricName)"
+            >
+              {{ m.metricName }}
+              <span class="mono" style="margin-left: 4px; opacity: 0.7">{{ m.value ?? m.last ?? '' }}{{ m.unit || '' }}</span>
+            </button>
+          </div>
+          <div class="spark">
+            <div v-if="seriesLoading" class="skeleton" style="height: 60px"></div>
+            <div v-else-if="!sparkPath" class="empty-hint" style="padding: 14px">这段时间没有数据点</div>
+            <template v-else>
+              <svg viewBox="0 0 300 60" preserveAspectRatio="none" class="spark-svg">
+                <path :d="sparkPath" fill="none" stroke="var(--brand)" stroke-width="2" vector-effect="non-scaling-stroke" />
+              </svg>
+              <div class="spark-meta mono">
+                最低 {{ seriesRange.min }} · 最高 {{ seriesRange.max }} · 最新 {{ seriesRange.last }}
+              </div>
+            </template>
+          </div>
+        </template>
       </template>
     </Modal>
   </div>
 </template>
 
 <style scoped>
+.rec-line {
+  margin-top: 14px;
+  font-size: 13px;
+  color: var(--gray);
+}
+.mgroup {
+  margin-bottom: 14px;
+}
+.mg-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-2);
+  margin-bottom: 6px;
+}
+.spark {
+  background: var(--fill-2);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+.spark-svg {
+  width: 100%;
+  height: 60px;
+  display: block;
+}
+.spark-meta {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--gray);
+}
 .dev {
   display: flex;
   flex-direction: column;

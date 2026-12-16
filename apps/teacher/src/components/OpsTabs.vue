@@ -10,6 +10,8 @@ const tabs = [
   { sub: 'telemetry', label: '边缘遥测', to: '/ops/telemetry' },
   { sub: 'agent', label: 'Agent 表现', to: '/ops/agent' },
   { sub: 'system', label: '系统健康', to: '/ops/system' },
+  { sub: 'terms', label: '学期', to: '/ops/terms' },
+  { sub: 'holidays', label: '节假日', to: '/ops/holidays' },
   { sub: 'chat', label: '运维助手', to: '/ops/chat' },
 ]
 </script>
