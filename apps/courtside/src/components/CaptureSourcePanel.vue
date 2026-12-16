@@ -11,6 +11,10 @@ const edge = useEdgeStore();
 const source = ref(null);
 const available = ref(false);
 const groups = ref([]);
+/** 不分组的视频（有的版本只给文件列表） */
+const looseFiles = ref([]);
+/** 场边报告的视频目录，列表为空时显示出来便于排查 */
+const videoDir = ref("");
 const loadingVideos = ref(false);
 const busy = ref(false);
 const msg = ref("");
@@ -62,6 +66,7 @@ const groupRows = computed(() =>
 const allFiles = computed(() => {
   const set = new Set();
   groupRows.value.forEach((g) => g.files.forEach((f) => f.file && set.add(f.file)));
+  looseFiles.value.forEach((f) => set.add(f));
   return [...set].sort();
 });
 
@@ -89,7 +94,16 @@ async function loadVideos() {
   loadingVideos.value = true;
   try {
     const res = await edgeApi.getCaptureVideos();
-    groups.value = Array.isArray(res) ? res : res?.groups || [];
+    const list = Array.isArray(res) ? res : res?.groups || res?.items || [];
+    // 数组里可能是分组对象，也可能直接是文件（字符串或 {file|path|name}）
+    const isGroup = (x) => x && typeof x === "object" && (x.files || x.cameras);
+    groups.value = list.filter(isGroup).map((g) => ({ ...g, name: g.name || g.group || g.id || "" }));
+    const flat = [...list.filter((x) => !isGroup(x)), ...(Array.isArray(res?.videos) ? res.videos : []), ...(Array.isArray(res?.files) ? res.files : [])];
+    looseFiles.value = flat
+      .map((f) => (typeof f === "string" ? f : f?.file || f?.path || f?.video || f?.name || ""))
+      .filter(Boolean);
+    videoDir.value = (!Array.isArray(res) && (res?.dir || res?.directory || res?.root || res?.baseDir)) || "";
+    if (!groups.value.length && looseFiles.value.length) pickMode.value = "cams";
     if (!pickedGroup.value) {
       const first = groupRows.value.find((g) => g.complete) || groupRows.value[0];
       if (first) pickedGroup.value = first.name;
@@ -186,7 +200,9 @@ onMounted(loadSource);
       </div>
 
       <template v-if="pickMode === 'group'">
-        <div v-if="!groupRows.length && !loadingVideos" class="s-empty">没有可用的视频</div>
+        <div v-if="!groupRows.length && !loadingVideos" class="s-empty">
+          没有可用的视频<template v-if="videoDir">，目录 <span class="mono">{{ videoDir }}</span></template>
+        </div>
         <label v-for="g in groupRows" :key="g.name" class="g-row" :class="{ on: pickedGroup === g.name }">
           <input v-model="pickedGroup" type="radio" :value="g.name" />
           <span class="g-name">{{ g.name }}</span>
@@ -202,6 +218,9 @@ onMounted(loadSource);
             <option value="">不使用</option>
             <option v-for="f in allFiles" :key="f" :value="f">{{ fileName(f) }}</option>
           </select>
+        </div>
+        <div v-if="!allFiles.length && !loadingVideos" class="s-empty">
+          没有可用的视频<template v-if="videoDir">，目录 <span class="mono">{{ videoDir }}</span></template>
         </div>
       </template>
 
