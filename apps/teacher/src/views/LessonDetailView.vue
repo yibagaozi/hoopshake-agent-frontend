@@ -23,7 +23,8 @@ import {
   plainDateCn,
   resolveActionName,
   resolveCheckpointName,
-  scheduleText,
+  fmtSchedule,
+  fmtOccurrence,
   sessionStatusLabel,
   todayPlain,
 } from '@hoopshake/core'
@@ -182,8 +183,37 @@ const occShown = computed(() =>
 )
 
 const isPast = (o) => String(o.date) < today
-const canCancel = (o) => o.status === 'SCHEDULED' && !isPast(o)
-const canRestore = (o) => o.status === 'CANCELLED' && !isPast(o)
+/** 已有录制的课次不提供操作（字段名后端未定死，几个都认） */
+const hasRecording = (o) =>
+  !!(o.hasRecording || o.recorded || o.sessionId || (o.sessionCount || 0) > 0 || (o.recordingCount || 0) > 0)
+const occReadonly = computed(() => lesson.value?.status === 'FINISHED')
+const canCancel = (o) => !occReadonly.value && o.status === 'SCHEDULED' && !isPast(o) && !hasRecording(o)
+const canRestore = (o) => !occReadonly.value && o.status === 'CANCELLED' && !isPast(o) && !hasRecording(o)
+/** 取消原因：放假显示节日名（后端放在 note），教师取消显示说明 */
+function cancelText(o) {
+  if (o.status !== 'CANCELLED') return ''
+  if (o.cancelReason === 'HOLIDAY') return `${o.note || '节假日'}停课`
+  if (o.cancelReason === 'TEACHER') return o.note ? `已取消：${o.note}` : '教师取消'
+  return o.note || CANCEL_REASON[o.cancelReason] || ''
+}
+
+/** 详情页标签：周期课分「概况」「课次」 */
+const tab = ref('overview')
+
+/** 今天的课：课堂实况的 occurrence 优先，没有就从课次列表里找今天的 */
+const todayOcc = computed(() => {
+  if (!weekly.value) return null
+  const o = live.value?.occurrence
+  if (o && o.date === today) return o
+  return occurrences.value.find((x) => x.date === today && x.status !== 'CANCELLED') || null
+})
+const todayText = computed(() => {
+  const o = todayOcc.value
+  if (!o) return '今天没有这门课'
+  if (o.origin === 'AD_HOC') return '临时课次'
+  const t = fmtTime(o.startsAt)
+  return `第 ${o.seqNo} 次课${t && t !== '—' ? ` · ${t}` : ''}`
+})
 
 /* 取消课次 */
 const cancelTarget = ref(null)
@@ -218,6 +248,7 @@ async function doCancel() {
 }
 
 async function doRestore(o) {
+  if (o.cancelReason === 'HOLIDAY' && !window.confirm('该日为法定假日，恢复后按补课处理')) return
   occBusy.value = true
   try {
     await lessonApi.restoreOccurrence(props.lessonId, o.occurrenceId)
@@ -362,21 +393,19 @@ onBeforeUnmount(stopLive)
       </div>
     </div>
 
+    <div v-if="weekly" class="tabs">
+      <button :class="{ on: tab === 'overview' }" @click="tab = 'overview'">概况</button>
+      <button :class="{ on: tab === 'occ' }" @click="tab = 'occ'">课次日历</button>
+    </div>
+
     <div class="content" style="display: flex; flex-direction: column; gap: 20px">
       <!-- 概况条 -->
-      <div>
+      <div v-show="!weekly || tab === 'overview'">
         <div class="row-between">
           <div class="sec-label" style="margin: 0 0 12px 2px">课程概况</div>
           <span class="sched" v-if="weekly">
-            {{ scheduleText(lesson) }}
-            <template v-if="lesson.startDate || lesson.endDate">
-              · {{ plainDate(lesson.startDate) }} 至 {{ plainDate(lesson.endDate) }}
-            </template>
-            <template v-if="lesson.nextOccurrence">
-              · 下次 {{ lesson.nextOccurrence.date === today ? '今天' : plainDateCn(lesson.nextOccurrence.date) }}
-              第 {{ lesson.nextOccurrence.seqNo }} 次课
-            </template>
-            <template v-else> · 本学期没有待上的课次</template>
+            {{ fmtSchedule(lesson) }}
+            · {{ lesson.nextOccurrence ? `下次 ${fmtOccurrence(lesson.nextOccurrence, today)}` : '本学期已没有待上的课' }}
           </span>
           <span class="sched" v-else-if="lesson?.scheduledAt">
             {{ fmtDate(lesson.scheduledAt) }} {{ fmtWeekday(lesson.scheduledAt) }} {{ fmtTime(lesson.scheduledAt) }}
@@ -384,6 +413,13 @@ onBeforeUnmount(stopLive)
           </span>
         </div>
         <div class="panel stat-strip">
+          <template v-if="weekly">
+            <div class="cell today-cell">
+              <div class="n" :class="{ none: !todayOcc }">{{ todayText }}</div>
+              <div class="t">今天的课</div>
+            </div>
+            <div class="vline"></div>
+          </template>
           <div class="cell">
             <div class="n">{{ lesson?.enrolledCount ?? enrollments.length }}</div>
             <div class="t">参课学生</div>
@@ -409,7 +445,7 @@ onBeforeUnmount(stopLive)
       </div>
 
       <!-- 课次日历（周期课） -->
-      <div v-if="weekly">
+      <div v-if="weekly" v-show="tab === 'occ'">
         <div class="row-between" style="margin-bottom: 12px">
           <div class="sec-label" style="margin: 0 0 0 2px">
             课次
@@ -423,7 +459,7 @@ onBeforeUnmount(stopLive)
               <button class="chip" :class="{ on: occFilter === 'upcoming' }" @click="occFilter = 'upcoming'">今天起</button>
               <button class="chip" :class="{ on: occFilter === 'all' }" @click="occFilter = 'all'">全部</button>
             </div>
-            <button v-if="lesson?.status !== 'FINISHED'" class="btn sm" @click="openMakeup">＋ 补课</button>
+            <button v-if="!occReadonly" class="btn sm" @click="openMakeup">＋ 补课</button>
           </div>
         </div>
         <div class="panel occ-panel">
@@ -452,9 +488,8 @@ onBeforeUnmount(stopLive)
             <span class="occ-tags">
               <span class="pill" :class="occurrenceStatusTone(o.status)">{{ occurrenceStatusLabel(o.status) }}</span>
               <span v-if="o.origin && o.origin !== 'RULE'" class="pill muted">{{ OCCURRENCE_ORIGIN[o.origin] || o.origin }}</span>
-              <span v-if="o.cancelReason" class="occ-reason">{{ CANCEL_REASON[o.cancelReason] || o.cancelReason }}</span>
             </span>
-            <span class="occ-note">{{ o.note || '' }}</span>
+            <span class="occ-note" :class="{ why: o.status === 'CANCELLED' }">{{ o.status === 'CANCELLED' ? cancelText(o) : o.note || '' }}</span>
             <span class="occ-act">
               <button v-if="canCancel(o)" class="btn sm" :disabled="occBusy" @click="askCancel(o)">取消</button>
               <button v-else-if="canRestore(o)" class="btn sm" :disabled="occBusy" @click="doRestore(o)">恢复</button>
@@ -464,7 +499,7 @@ onBeforeUnmount(stopLive)
       </div>
 
       <!-- 课堂实况（进行中） -->
-      <div v-if="lesson?.status === 'ONGOING'">
+      <div v-if="lesson?.status === 'ONGOING'" v-show="!weekly || tab === 'overview'">
         <div class="row-between" style="margin-bottom: 12px">
           <div class="sec-label" style="margin: 0 0 0 2px">
             课堂实况
@@ -551,7 +586,7 @@ onBeforeUnmount(stopLive)
       </div>
 
       <!-- 功能入口 -->
-      <div>
+      <div v-show="!weekly || tab === 'overview'">
         <div class="sec-label">课程功能</div>
         <div class="fn-grid">
           <div class="panel fn-card" @click="router.push(`/lessons/${lessonId}/config`)">
@@ -662,19 +697,16 @@ onBeforeUnmount(stopLive)
 
   <!-- 结课确认（周期课） -->
   <Modal :open="finishOpen" title="结课" @close="finishOpen = false">
-    <div class="fin-t">
-      结课后，本学期<b>剩下的 {{ toCancel.length }} 次课</b>会全部取消，且不能再开课。
-    </div>
+    <div class="fin-t">结课后，今天及以后还没有上的 {{ toCancel.length }} 次课将被取消，此操作不可撤销</div>
     <div v-if="toCancel.length" class="fin-list">
       <span v-for="o in toCancel.slice(0, 8)" :key="o.occurrenceId">{{ plainDateCn(o.date) }}</span>
       <span v-if="toCancel.length > 8">… 等 {{ toCancel.length }} 次</span>
     </div>
     <div v-if="occError" class="fin-warn">课次没加载出来，无法确认会取消几次：{{ occError }}</div>
-    <div class="fin-s">只是这学期某一次不上，请在「课次」里单独取消那一次，不要结课。</div>
     <template #foot>
       <button class="btn" @click="finishOpen = false">先不结课</button>
       <button class="btn dark" :disabled="statusBusy" @click="doFinish">
-        {{ statusBusy ? '处理中…' : `确认结课，取消 ${toCancel.length} 次课` }}
+        {{ statusBusy ? '处理中…' : '确认结课' }}
       </button>
     </template>
   </Modal>
@@ -864,6 +896,38 @@ onBeforeUnmount(stopLive)
   display: flex;
   align-items: center;
   justify-content: space-between;
+}
+.tabs {
+  flex: none;
+  display: flex;
+  gap: 4px;
+  padding: 0 32px;
+  background: #fff;
+  border-bottom: 1px solid var(--line);
+}
+.tabs button {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--ink-4);
+  padding: 8px 14px;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+}
+.tabs button.on {
+  color: var(--ink);
+  font-weight: 700;
+  border-bottom-color: var(--brand);
+}
+.today-cell .n {
+  font-size: 20px;
+}
+.today-cell .n.none {
+  color: var(--ink-5);
+  font-weight: 600;
+}
+.occ-note.why {
+  color: var(--ink-4);
+  font-weight: 600;
 }
 .sched {
   font-size: 13px;

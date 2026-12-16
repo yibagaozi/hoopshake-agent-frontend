@@ -495,16 +495,13 @@ onUnmounted(() => {
               <!-- 两种来源：现场对着机位采，或者用一段录好的视频 -->
               <div class="src-seg">
                 <button :class="{ on: source === 'camera' }" :disabled="!!upload" @click="setSource('camera')">现场采集</button>
-                <button :class="{ on: source === 'video' }" :disabled="!!upload" @click="setSource('video')">用视频注册</button>
+                <button :class="{ on: source === 'video' }" :disabled="!!upload" @click="setSource('video')">从视频导入</button>
               </div>
               <div v-if="source === 'camera'" class="cap-s">
                 让本节课的学生依次站到{{ enrollCamera || cameraLabel }}前，点下面的按钮开始。
                 算法会一次性采下全班的人脸，跑完再逐个输学号绑定 —— 不用一个个来。
               </div>
-              <div v-else class="cap-s">
-                提前拍一段全班依次入镜的视频，选导入目录里已有的，或从这台电脑上传（最大 4GB）。
-                跑完一样在下面看脸绑学号。
-              </div>
+
             </template>
 
             <!-- 后端的 message 常常就是「采集完成」，和前半句重复就不再拼上 -->
@@ -561,7 +558,7 @@ onUnmounted(() => {
                     {{ starting ? "启动中…" : "用选中的视频注册" }}
                   </button>
                   <label class="up-btn">
-                    从这台电脑上传…
+                    上传视频（≤4GB）
                     <input type="file" accept="video/*" hidden @change="onPickFile" />
                   </label>
                 </div>

@@ -22,21 +22,25 @@ const title = computed(() => edge.lessonLabel || "未选课程");
 const p2 = (n) => String(n).padStart(2, "0");
 const now = new Date();
 const today = `${now.getFullYear()}-${p2(now.getMonth() + 1)}-${p2(now.getDate())}`;
-const WD = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 
 const isWeekly = (l) => l?.scheduleType === "WEEKLY";
 /** 纯日期，不做时区换算 */
 const occDate = (l) => String(l?.nextOccurrence?.date || "").slice(0, 10);
 const hasToday = (l) => isWeekly(l) && occDate(l) === today;
 
+/** startsAt 带偏移，转本地时间 */
+function hm(iso) {
+  const d = iso ? new Date(iso) : null;
+  return d && !Number.isNaN(d.getTime()) ? `${p2(d.getHours())}:${p2(d.getMinutes())}` : "";
+}
+
 function occText(l) {
   if (!isWeekly(l)) return "";
-  if (!l.nextOccurrence) return "本学期没有待上的课次";
-  if (hasToday(l)) return `今天 第 ${l.nextOccurrence.seqNo} 次课`;
+  const o = l.nextOccurrence;
+  if (!o) return "本学期没有待上的课";
+  if (hasToday(l)) return `今天 第 ${o.seqNo} 次课 ${hm(o.startsAt)}`.trim();
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(occDate(l));
-  if (!m) return "";
-  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-  return `下次 ${Number(m[2])}月${Number(m[3])}日 ${WD[d.getDay()]}`;
+  return m ? `今天没有这门课，下次 ${Number(m[2])}月${Number(m[3])}日` : "今天没有这门课";
 }
 
 /** 今天有课的排前面，其余保持原顺序 */
@@ -62,9 +66,7 @@ async function toggle() {
 async function pick(lesson) {
   // 周期课今天没有排课：开始录制后会记为一次临时课次，先让老师确认
   if (isWeekly(lesson) && !hasToday(lesson)) {
-    const ok = confirm(
-      `「${lesson.title}」今天没有排课（${occText(lesson)}）。\n选这门课并开始录制的话，会记为一次临时课次。继续？`,
-    );
+    const ok = confirm("今天不是这门课的上课日，开始录制后会记为临时课次，确定继续？");
     if (!ok) return;
   }
   busy.value = true;

@@ -5,6 +5,7 @@ import { edgeErrText } from "@/api/http.js";
 import { useEdgeStore } from "@/stores/edge.js";
 import * as edgeApi from "@/api/edge.js";
 import { clock, hhmm, shortClock } from "@/utils/format.js";
+import CaptureSourcePanel from "@/components/CaptureSourcePanel.vue";
 
 const edge = useEdgeStore();
 
@@ -173,6 +174,8 @@ onUnmounted(() => {
           <span class="mono">{{ c.label }} · {{ c.text }}</span>
         </div>
       </div>
+
+      <CaptureSourcePanel />
     </section>
 
     <!-- 右：今日录制 -->
@@ -248,6 +251,7 @@ onUnmounted(() => {
 
 .control {
   flex: 1;
+  overflow-y: auto;
   padding: 28px 30px;
   display: flex;
   flex-direction: column;

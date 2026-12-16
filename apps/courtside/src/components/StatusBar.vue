@@ -78,8 +78,11 @@ const occurrence = computed(() => {
   const l = auth.lessons.find((x) => x.lessonId === edge.lesson?.lessonId);
   const seq = l?.nextOccurrence?.occurrenceId === ses.occurrenceId ? l.nextOccurrence.seqNo : null;
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d);
-  const when = d === today ? "今天" : m ? `${Number(m[2])}月${Number(m[3])}日` : "";
-  return { text: `${when}${seq ? ` 第 ${seq} 次课` : " 的课次"}`, title: `课次 ${ses.occurrenceId || ""}，同一课次可能有多段录制` };
+  const when = m ? `${Number(m[2])}月${Number(m[3])}日` : d === today ? "今天" : "";
+  const seg = ses.segmentNo ?? ses.segmentIndex ?? ses.segment ?? ses.recordingNo;
+  const parts = [`${when}${seq ? ` 第${seq}次课` : " 课次"}`];
+  if (seg) parts.push(`录制第${seg}段`);
+  return { text: parts.join(" · "), title: ses.occurrenceId || "" };
 });
 
 // 「第几次课」要从课程列表里的 nextOccurrence 拿；列表原来只在打开选课菜单时才拉，

@@ -200,6 +200,66 @@ export function scheduleText(lesson) {
   return `每${weekdayLabel(lesson.weekday)} ${lesson.startTime || ''}`.trim()
 }
 
+function addMinutes(hm, mins) {
+  const m = /^(\d{1,2}):(\d{2})/.exec(hm || '')
+  if (!m || !mins) return ''
+  const t = Number(m[1]) * 60 + Number(m[2]) + Number(mins)
+  return `${String(Math.floor(t / 60) % 24).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`
+}
+
+function mdCn(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s || '')
+  return m ? `${Number(m[2])}月${Number(m[3])}日` : ''
+}
+
+/** 周期课描述：每周三 16:00–17:30，9月1日至1月15日 */
+export function fmtSchedule(lesson) {
+  if (!isWeekly(lesson)) return ''
+  const start = (lesson.startTime || '').slice(0, 5)
+  const end = addMinutes(start, lesson.durationMinutes)
+  let s = `每${weekdayLabel(lesson.weekday)} ${start}${end ? `–${end}` : ''}`.trim()
+  const a = mdCn(lesson.startDate || lesson.term?.startDate)
+  const b = mdCn(lesson.endDate || lesson.term?.endDate)
+  if (a && b) s += `，${a}至${b}`
+  return s
+}
+
+/** 课次描述：10月14日 周三 第6次课；今天的写「今天」 */
+export function fmtOccurrence(o, today) {
+  if (!o) return ''
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(o.date || '')
+  let when = ''
+  if (m) {
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+    when = o.date === today ? '今天' : `${Number(m[2])}月${Number(m[3])}日 周${'日一二三四五六'[d.getDay()]}`
+  }
+  return `${when}${o.seqNo ? ` 第${o.seqNo}次课` : ''}`.trim()
+}
+
+/**
+ * 排课结果预告：共 16 次课，国庆节、元旦各停课一次。
+ * 停课原因以后端给的为准（note 里是节日名），前端不推算节假日。
+ */
+export function occurrenceSummary(list) {
+  const items = Array.isArray(list) ? list : []
+  const upper = (x) => String(x || '').toUpperCase()
+  const n = items.filter((o) => upper(o.status) !== 'CANCELLED').length
+  const byName = new Map()
+  for (const o of items) {
+    if (upper(o.status) !== 'CANCELLED' || upper(o.cancelReason) !== 'HOLIDAY') continue
+    const name = o.note || o.holidayName || '节假日'
+    byName.set(name, (byName.get(name) || 0) + 1)
+  }
+  let s = `共 ${n} 次课`
+  if (byName.size) {
+    const names = [...byName.keys()]
+    const counts = [...byName.values()]
+    if (counts.every((c) => c === 1)) s += `，${names.join('、')}${names.length > 1 ? '各' : ''}停课一次`
+    else s += '，' + names.map((k) => `${k}停课 ${byName.get(k)} 次`).join('、')
+  }
+  return s
+}
+
 export const HOLIDAY_KIND = {
   HOLIDAY: '放假',
   WORKDAY: '调休上班',

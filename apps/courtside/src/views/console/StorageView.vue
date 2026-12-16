@@ -137,7 +137,6 @@ onMounted(() => load(""));
           <span class="mono">{{ fmtMinutes(st.minutesLeft) }}</span>
           <i>还能录</i>
         </div>
-        <div class="hint">按当前码率和机位数估算</div>
 
         <div class="bar"><div class="fill" :class="{ hot: usedPct >= 90 }" :style="{ width: usedPct + '%' }" /></div>
         <div class="kv">
@@ -146,8 +145,12 @@ onMounted(() => load(""));
           <span>录制段数</span><b>{{ st.sessions ?? items.length }}</b>
           <span>{{ preview ? `按 ${days} 天可清理` : "当前可清理" }}</span>
           <b>{{ st.eligibleSessions ?? 0 }} 段 · {{ fmtBytes(st.eligibleBytes) }}</b>
-          <template v-if="st.policy?.retentionDays !== undefined && !preview">
-            <span>保留策略</span><b>{{ st.policy.retentionDays }} 天</b>
+          <template v-if="st.policy && !preview">
+            <span>保留天数</span><b>{{ st.policy.retentionDays ?? "—" }} 天</b>
+            <span>只清理已上传</span><b>{{ (st.policy.onlyPublished ?? st.policy.publishedOnly ?? st.policy.requirePublished) === false ? "否" : "是" }}</b>
+            <template v-if="st.policy.minFreeBytes ?? st.policy.thresholdBytes ?? st.policy.freeThresholdBytes">
+              <span>空间阈值</span><b>{{ fmtBytes(st.policy.minFreeBytes ?? st.policy.thresholdBytes ?? st.policy.freeThresholdBytes) }}</b>
+            </template>
           </template>
         </div>
 
@@ -159,13 +162,12 @@ onMounted(() => load(""));
             <button class="ghost" :disabled="previewing || !days" @click="doPreview">预览</button>
             <button v-if="preview" class="link" @click="resetPreview">取消预览</button>
           </div>
-          <div v-if="preview" class="pv-note">预览中，没有真删。确认要清就点下面的按钮。</div>
+          <div v-if="preview" class="pv-note">预览，未删除</div>
         </div>
 
         <button class="danger" :disabled="cleaning || !st.eligibleSessions" @click="confirmClean = true">
           {{ cleaning ? "清理中…" : `立即清理 ${st.eligibleSessions || 0} 段（${fmtBytes(st.eligibleBytes)}）` }}
         </button>
-        <div class="hint">只清已上传云端、未标记保留、超过保留期的原始视频；标了「保留」的永不清理。</div>
 
         <div v-if="resultText" class="ok-msg">{{ resultText }}</div>
       </template>
@@ -220,8 +222,7 @@ onMounted(() => load(""));
       <div class="dlg">
         <div class="dlg-t">确认清理</div>
         <div class="dlg-s">
-          将删除 {{ st?.eligibleSessions }} 段录制的原始视频，腾出 {{ fmtBytes(st?.eligibleBytes) }}。
-          这些录制都已上传云端，删除后本机不能再重跑课后处理。
+          将删除 {{ st?.eligibleSessions }} 段录制，共 {{ fmtBytes(st?.eligibleBytes) }}，不可恢复。
         </div>
         <div class="dlg-b">
           <button class="ghost" @click="confirmClean = false">取消</button>

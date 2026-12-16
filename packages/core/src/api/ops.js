@@ -65,6 +65,38 @@ export const opsTelemetryApi = {
     http.get('/api/ops/edge/telemetry/metrics/series', { edgeId, metricName, from, to, bucketSeconds }),
 }
 
+/** 场边进程类型 */
+export const PROCESS_TYPE = {
+  cv: '直播推理',
+  batch: '课后批处理',
+  enroll: '人脸采集',
+  calibration: '球场标定',
+}
+export const processTypeLabel = (t) => PROCESS_TYPE[String(t || '').toLowerCase()] || t || ''
+
+/** 设备详情默认给的几条趋势 */
+export const DEFAULT_SERIES = [
+  { name: 'disk.free.ratio', label: '磁盘剩余' },
+  { name: 'process.cpu.ratio', label: 'CPU' },
+  { name: 'jvm.heap.used.bytes', label: '内存' },
+  { name: 'cv.process.running', label: '算法进程' },
+]
+
+/**
+ * 趋势接口按设备分组：[{edgeId, points:[{t,avg,min,max,last,count}]}]；
+ * 也兼容直接给点数组 / {points}。取指定设备那组，没有就第一组。
+ */
+export function seriesPoints(res, edgeId) {
+  if (!res) return []
+  const groups = Array.isArray(res) ? res : res.series || res.items || res.devices || null
+  if (Array.isArray(groups) && groups.length && Array.isArray(groups[0]?.points)) {
+    const g = groups.find((x) => (x.edgeId || x.deviceId) === edgeId) || groups[0]
+    return g.points
+  }
+  if (Array.isArray(groups)) return groups
+  return res.points || res.buckets || []
+}
+
 /** 运行状态筛选的两个常用组合（文档给定） */
 export const RUN_STATUS_FAILED = 'FAILED,TIMEOUT,START_FAILED,INTERRUPTED'
 export const RUN_STATUS_ACTIVE = 'STARTING,RUNNING'

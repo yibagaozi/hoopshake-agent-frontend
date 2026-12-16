@@ -25,12 +25,13 @@ const tele = computed(() => {
   const t = data.value?.telemetry
   if (!t) return null
   return {
-    devices: t.reportingDevices ?? t.devicesReporting ?? t.devices ?? t.edgeCount,
+    devices: t.edgesReporting ?? t.reportingDevices ?? t.devicesReporting ?? t.devices ?? t.edgeCount,
     errors: t.errorLogs ?? t.errors,
     warns: t.warnLogs ?? t.warns ?? t.warnings,
     failed: t.failedRuns,
-    running: t.runningRuns,
-    lastAt: t.lastReportedAt ?? t.lastReportAt ?? t.lastAt,
+    running: t.activeRuns ?? t.runningRuns,
+    lastAt: t.lastTelemetryAt ?? t.lastReportedAt ?? t.lastReportAt ?? t.lastAt,
+    windowHours: t.windowHours,
   }
 })
 

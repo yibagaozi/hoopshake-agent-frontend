@@ -12,6 +12,8 @@ import {
   opsApi,
   opsTelemetryApi,
   seriesValue,
+  seriesPoints,
+  DEFAULT_SERIES,
 } from '@hoopshake/core'
 import { toast } from '../../toast.js'
 import Modal from '../../components/Modal.vue'
@@ -113,7 +115,35 @@ const KNOWN = {
     ['telemetryDropped', '遥测丢弃', (v) => v ?? '—'],
   ],
 }
-const SIDE_KEYS = new Set(['camerasTotal', 'diskTotalBytes', 'heapMaxBytes', 'lessonId', 'sessionLessonId'])
+const SIDE_KEYS = new Set(['camerasTotal', 'diskTotalBytes', 'heapMaxBytes', 'lessonId', 'sessionLessonId', 'captureSource', 'simulatedFiles'])
+
+/** 用本地视频代替摄像头时心跳里 captureSource = FILE */
+const simFiles = computed(() => {
+  const m = detail.value?.metrics
+  if (!m || String(m.captureSource || '').toUpperCase() !== 'FILE') return null
+  const f = m.simulatedFiles
+  const list = Array.isArray(f) ? f : f && typeof f === 'object' ? Object.entries(f).map(([k, v]) => `${k} ${v}`) : f ? [String(f)] : []
+  return list.map((x) => (typeof x === 'string' ? x : `${x.camId || ''} ${x.file || x.path || ''}`.trim()))
+})
+
+/** 指标当前值按名称第一段分组（disk.free.ratio → disk） */
+const latestGroups = computed(() => {
+  const g = new Map()
+  for (const m of latest.value) {
+    const key = String(m.metricName || '').split('.')[0] || '其他'
+    if (!g.has(key)) g.set(key, [])
+    g.get(key).push(m)
+  }
+  return [...g.entries()].map(([name, rows]) => ({ name, rows }))
+})
+const fmtMetric = (m) => {
+  const v = m.value ?? m.last
+  if (v === null || v === undefined) return '—'
+  const n = Number(v)
+  if (/ratio$/.test(m.metricName)) return `${(n * 100).toFixed(1)}%`
+  if (/bytes$/.test(m.metricName)) return fmtBytes(n)
+  return Number.isInteger(n) ? String(n) : n.toFixed(2)
+}
 
 const metricGroups = computed(() => {
   const m = detail.value?.metrics
@@ -153,10 +183,10 @@ async function loadLatest(deviceId) {
   try {
     const res = await opsTelemetryApi.metricsLatest(deviceId, 30)
     latest.value = Array.isArray(res) ? res : res?.items || res?.metrics || []
-    if (!seriesName.value && latest.value.length) pickSeries(latest.value[0].metricName)
   } catch {
     latest.value = []
   }
+  if (!seriesName.value) pickSeries(DEFAULT_SERIES[0].name)
 }
 
 async function pickSeries(name) {
@@ -173,7 +203,7 @@ async function pickSeries(name) {
       to: isoWithOffset(to),
       bucketSeconds: 300,
     })
-    const pts = Array.isArray(res) ? res : res?.points || res?.buckets || []
+    const pts = seriesPoints(res, detail.value.deviceId)
     // .total / .count 结尾的是累计值，取 last，不要取 avg
     series.value = pts.map((p) => seriesValue(name, p)).filter((v) => v !== null)
   } catch {
@@ -317,7 +347,11 @@ onBeforeUnmount(() => clearInterval(timer))
           <div class="eb-s">{{ detail.lastError }}</div>
         </div>
 
-        <div v-if="recStatus" class="rec-line">录制状态：<b>{{ recStatus }}</b></div>
+        <div v-if="recStatus || simFiles" class="rec-line">
+          <template v-if="recStatus">录制状态：<b>{{ recStatus }}</b></template>
+          <span v-if="simFiles" class="pill warn" style="margin-left: 10px">模拟</span>
+          <span v-if="simFiles" class="mono sim-files">{{ simFiles.join('　') }}</span>
+        </div>
 
         <div class="sec-label" style="margin-top: 20px">心跳指标</div>
         <div v-if="!metricGroups.length" class="empty-hint" style="padding: 18px">本次心跳未携带指标</div>
@@ -330,19 +364,25 @@ onBeforeUnmount(() => clearInterval(timer))
           </div>
         </div>
 
-        <template v-if="latest.length">
-          <div class="sec-label" style="margin-top: 20px">指标趋势（近 6 小时）</div>
+        <template v-if="latestGroups.length">
+          <div class="sec-label" style="margin-top: 20px">指标当前值</div>
+          <div v-for="g in latestGroups" :key="g.name" class="mgroup">
+            <div class="mg-name mono">{{ g.name }}</div>
+            <div class="kv">
+              <template v-for="m in g.rows" :key="m.metricName">
+                <span class="mono m-link" :class="{ on: seriesName === m.metricName }" @click="pickSeries(m.metricName)">{{ m.metricName }}</span>
+                <b class="mono">{{ fmtMetric(m) }}</b>
+              </template>
+            </div>
+          </div>
+        </template>
+        <template v-if="detail.deviceId">
+          <div class="sec-label" style="margin-top: 20px">趋势（近 6 小时）</div>
           <div class="chips" style="margin-bottom: 10px">
-            <button
-              v-for="m in latest"
-              :key="m.metricName"
-              class="chip"
-              :class="{ on: seriesName === m.metricName }"
-              @click="pickSeries(m.metricName)"
-            >
-              {{ m.metricName }}
-              <span class="mono" style="margin-left: 4px; opacity: 0.7">{{ m.value ?? m.last ?? '' }}{{ m.unit || '' }}</span>
+            <button v-for="d in DEFAULT_SERIES" :key="d.name" class="chip" :class="{ on: seriesName === d.name }" @click="pickSeries(d.name)">
+              {{ d.label }}
             </button>
+            <span v-if="seriesName && !DEFAULT_SERIES.some((d) => d.name === seriesName)" class="chip on mono">{{ seriesName }}</span>
           </div>
           <div class="spark">
             <div v-if="seriesLoading" class="skeleton" style="height: 60px"></div>
@@ -363,6 +403,18 @@ onBeforeUnmount(() => clearInterval(timer))
 </template>
 
 <style scoped>
+.sim-files {
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--ink-4);
+}
+.m-link {
+  cursor: pointer;
+}
+.m-link:hover,
+.m-link.on {
+  color: var(--brand-deep);
+}
 .rec-line {
   margin-top: 14px;
   font-size: 13px;

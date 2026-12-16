@@ -17,7 +17,9 @@ import {
   isWeekly,
   plainDate,
   plainDateCn,
-  scheduleText,
+  fmtSchedule,
+  fmtOccurrence,
+  occurrenceSummary,
   teacherHelpApi,
   todayPlain,
   weekdayLabel,
@@ -139,14 +141,21 @@ const CHECKPOINT_PRESETS = [
 ]
 
 const counts = computed(() => {
-  const c = { ALL: lessons.value.length, PLANNED: 0, ONGOING: 0, FINISHED: 0 }
-  for (const l of lessons.value) c[l.status] = (c[l.status] || 0) + 1
+  const c = { ALL: lessons.value.length, PLANNED: 0, ONGOING: 0, FINISHED: 0, TODAY: 0 }
+  for (const l of lessons.value) {
+    c[l.status] = (c[l.status] || 0) + 1
+    if (hasToday(l)) c.TODAY++
+  }
   return c
 })
 
+/** 周期课今天有课：nextOccurrence.date 等于今天 */
+const hasToday = (l) => isWeekly(l) && !!l.nextOccurrence && l.nextOccurrence.date === todayPlain()
+
 const filtered = computed(() => {
   let list = lessons.value
-  if (filter.value !== 'ALL') list = list.filter((l) => l.status === filter.value)
+  if (filter.value === 'TODAY') list = list.filter(hasToday)
+  else if (filter.value !== 'ALL') list = list.filter((l) => l.status === filter.value)
   const kw = keyword.value.trim().toLowerCase()
   if (kw) {
     list = list.filter(
@@ -227,7 +236,7 @@ async function create() {
   const weekly = f.scheduleType === 'WEEKLY'
   if (weekly) {
     if (!f.termId) {
-      toast(terms.value.length ? '请选择学期' : '还没有学期，请先让管理员在运维台建学期')
+      toast(terms.value.length ? '请选择学期' : '请先由管理员创建学期')
       return
     }
     if (!f.startTime) {
@@ -266,7 +275,8 @@ async function create() {
     })
     toast.ok('课程已创建')
     createOpen.value = false
-    router.push(`/lessons/${lesson.lessonId}`)
+    if (weekly && lesson?.lessonId) await showPreview(lesson)
+    else router.push(`/lessons/${lesson.lessonId}`)
   } catch (err) {
     // 40000 时后端会说清是哪个排课字段不对，用它的原话
     toast.err(err?.code === 40000 && err.message ? err.message : errText(err, '创建失败'))
@@ -274,6 +284,25 @@ async function create() {
     creating.value = false
   }
 }
+
+/* ---------- 保存后预告排课结果（节假日由后端算） ---------- */
+const preview = ref(null)
+async function showPreview(lesson) {
+  preview.value = { lesson, list: null, text: '' }
+  try {
+    const list = pageItems(await lessonApi.occurrences(lesson.lessonId))
+    preview.value = { lesson, list, text: occurrenceSummary(list) }
+  } catch {
+    router.push(`/lessons/${lesson.lessonId}`)
+    preview.value = null
+  }
+}
+function closePreview() {
+  const id = preview.value?.lesson?.lessonId
+  preview.value = null
+  if (id) router.push(`/lessons/${id}`)
+}
+const customDates = ref(false)
 
 onMounted(() => {
   auth.fetchMe()
@@ -304,6 +333,7 @@ onMounted(() => {
     <div class="filter-bar">
       <div class="chips">
         <button class="chip" :class="{ on: filter === 'ALL' }" @click="filter = 'ALL'">全部 {{ counts.ALL }}</button>
+        <button v-if="counts.TODAY" class="chip" :class="{ on: filter === 'TODAY' }" @click="filter = 'TODAY'">今天有课 {{ counts.TODAY }}</button>
         <button class="chip" :class="{ on: filter === 'ONGOING' }" @click="filter = 'ONGOING'">进行中 {{ counts.ONGOING || 0 }}</button>
         <button class="chip" :class="{ on: filter === 'PLANNED' }" @click="filter = 'PLANNED'">未开课 {{ counts.PLANNED || 0 }}</button>
         <button class="chip" :class="{ on: filter === 'FINISHED' }" @click="filter = 'FINISHED'">已结课 {{ counts.FINISHED || 0 }}</button>
@@ -346,7 +376,7 @@ onMounted(() => {
           <div class="lc-head">
             <div>
               <div class="lc-code">{{ l.classCode || '未设班级' }}</div>
-              <div class="lc-title">{{ l.title }}</div>
+              <div class="lc-title">{{ l.title }}<span v-if="hasToday(l)" class="today-tag">今天</span></div>
             </div>
             <span class="pill" :class="l.status === 'ONGOING' ? 'ok' : 'muted'">{{ lessonStatusLabel(l.status) }}</span>
           </div>
@@ -370,15 +400,12 @@ onMounted(() => {
                 <rect x="3.5" y="5" width="17" height="15" rx="2.5" stroke="#A1A1A6" stroke-width="1.8" />
                 <line x1="3.5" y1="9.5" x2="20.5" y2="9.5" stroke="#A1A1A6" stroke-width="1.8" />
               </svg>
-              <span>
-                <template v-if="isWeekly(l)">
-                  {{ scheduleText(l) }}
-                  <template v-if="l.nextOccurrence">
-                    · 下次 {{ l.nextOccurrence.date === todayPlain() ? '今天' : plainDateCn(l.nextOccurrence.date) }}
-                  </template>
-                  <template v-else> · 本学期无待上课次</template>
-                </template>
-                <template v-else-if="l.scheduledAt">{{ fmtDate(l.scheduledAt) }} {{ fmtWeekday(l.scheduledAt) }} {{ fmtTime(l.scheduledAt) }}</template>
+              <span v-if="isWeekly(l)" class="sched">
+                {{ fmtSchedule(l) }}
+                <small>{{ l.nextOccurrence ? `下次 ${fmtOccurrence(l.nextOccurrence, todayPlain())}` : '本学期已没有待上的课' }}</small>
+              </span>
+              <span v-else>
+                <template v-if="l.scheduledAt">{{ fmtDate(l.scheduledAt) }} {{ fmtWeekday(l.scheduledAt) }} {{ fmtTime(l.scheduledAt) }}</template>
                 <template v-else>未排课</template>
                 <template v-if="l.durationMinutes"> · {{ l.durationMinutes }} 分钟</template>
               </span>
@@ -440,7 +467,7 @@ onMounted(() => {
               {{ t.name }}（{{ plainDate(t.startDate) }} 至 {{ plainDate(t.endDate) }}）
             </option>
           </select>
-          <div v-if="termsLoaded && !terms.length" class="fhint">学期由管理员在「运维 · 学期」里维护。</div>
+          <div v-if="termsLoaded && !terms.length" class="fhint warn">请先由管理员创建学期</div>
         </div>
         <div class="two">
           <div class="fld">
@@ -454,7 +481,10 @@ onMounted(() => {
             <input v-model="form.startTime" type="time" class="txt" />
           </div>
         </div>
-        <div class="two">
+        <button v-if="!customDates" type="button" class="link-btn" @click="customDates = true">
+          起止日期：{{ pickedTerm ? `${plainDate(pickedTerm.startDate)} 至 ${plainDate(pickedTerm.endDate)}` : '随学期' }} · 单独设置
+        </button>
+        <div v-else class="two">
           <div class="fld">
             <label>起始日期（不填随学期）</label>
             <input v-model="form.startDate" type="date" class="txt" :min="pickedTerm?.startDate" :max="pickedTerm?.endDate" />
@@ -468,7 +498,6 @@ onMounted(() => {
           <label>时长（分钟，10–240）</label>
           <input v-model="form.durationMinutes" type="number" min="10" max="240" class="txt" />
         </div>
-        <div class="fhint">节假日自动跳过，调休上班日按所补那天的课表上；单次补课或停课在课程详情的「课次」里调。</div>
       </template>
       <div v-else class="two">
         <div class="fld">
@@ -524,6 +553,24 @@ onMounted(() => {
     </template>
   </Modal>
 
+  <!-- 周期课保存后的排课预告 -->
+  <Modal :open="!!preview" title="排课结果" :width="460" @close="closePreview">
+    <div v-if="!preview?.list" class="pv-load">加载中…</div>
+    <template v-else>
+      <div class="pv-sum">{{ preview.text }}</div>
+      <div class="pv-list">
+        <div v-for="o in preview.list" :key="o.occurrenceId || o.date" class="pv-row" :class="{ off: o.status === 'CANCELLED' }">
+          <span>{{ plainDateCn(o.date) }}</span>
+          <span v-if="o.status === 'CANCELLED'" class="pv-why">{{ o.note || '停课' }}</span>
+          <span v-else>第 {{ o.seqNo }} 次</span>
+        </div>
+      </div>
+    </template>
+    <template #foot>
+      <button class="btn primary" @click="closePreview">查看课程</button>
+    </template>
+  </Modal>
+
   <!-- 回复学生求助。status 是必填的，所以这里给两个明确出口：
        回复并解决 = RESOLVED，忽略 = DISMISSED -->
   <Modal
@@ -546,6 +593,65 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.today-tag {
+  margin-left: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #fff;
+  background: var(--brand);
+  border-radius: 6px;
+  padding: 1px 7px;
+  vertical-align: 2px;
+}
+.sched {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sched small {
+  font-size: 12px;
+  color: var(--ink-5);
+}
+.fhint.warn {
+  color: var(--red-deep, #c0392b);
+}
+.link-btn {
+  align-self: flex-start;
+  font-size: 13px;
+  color: var(--ink-4);
+  padding: 2px 0;
+}
+.link-btn:hover {
+  color: var(--brand-deep);
+}
+.pv-load {
+  color: var(--ink-5);
+  padding: 12px 0;
+}
+.pv-sum {
+  font-size: 16px;
+  font-weight: 700;
+  margin-bottom: 10px;
+}
+.pv-list {
+  max-height: 320px;
+  overflow-y: auto;
+  border-top: 1px solid var(--line);
+}
+.pv-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+  padding: 7px 2px;
+  border-bottom: 1px solid var(--line);
+}
+.pv-row.off {
+  color: var(--ink-6);
+}
+.pv-why {
+  font-weight: 600;
+  color: var(--ink-4);
+}
 .seg {
   display: inline-flex;
   background: var(--fill-2);

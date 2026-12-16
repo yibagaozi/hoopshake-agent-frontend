@@ -16,6 +16,7 @@ export const ErrorCode = {
   CLOUD_REJECTED: 50200,
   CLOUD_UNREACHABLE: 50320,
   CV_UNAVAILABLE: 50330,
+  SIMULATION_UNAVAILABLE: 50334,
   BATCH_UNAVAILABLE: 50331,
   FFMPEG_UNAVAILABLE: 50340,
   CAMERA_OFFLINE: 50341,
@@ -71,18 +72,25 @@ export const ERROR_TEXT = {
   [ErrorCode.CLOUD_REJECTED]: "云端拒绝了这次请求",
   [ErrorCode.CLOUD_UNREACHABLE]: "连不上云端，请检查网络",
   [ErrorCode.CV_UNAVAILABLE]: "算法服务不可用",
+  [ErrorCode.SIMULATION_UNAVAILABLE]: "本机没有开启本地视频模拟",
   [ErrorCode.BATCH_UNAVAILABLE]: "批处理编排未启用，无法在本机跑算法",
   [ErrorCode.FFMPEG_UNAVAILABLE]: "录制组件不可用（ffmpeg）",
   [ErrorCode.CAMERA_OFFLINE]: "机位离线，请检查采集卡与线缆",
-  [ErrorCode.MEDIAMTX_NOT_READY]: "流媒体服务未就绪（mediamtx）",
+  [ErrorCode.MEDIAMTX_NOT_READY]: "本地流媒体服务还没就绪，请稍后重试",
   [ErrorCode.DISK_LOW]: "磁盘空间不足，请清理后重试",
   [ErrorCode.OBJECT_STORAGE_FAILED]: "对象存储写入失败",
 };
 
 /** 把任意错误转成可展示文案：先按枚举名，再按数字码，最后落到后端 message */
+/** 场边对不存在的接口回 404「接口不存在: 路径」：通常是场边程序版本比前端旧 */
+export function isEdgeTooOld(err) {
+  return err instanceof ApiError && (err.code === 40400 || err.code === 404) && /接口不存在/.test(err.message || "");
+}
+
 export function edgeErrText(err, fallback = "操作失败，请稍后重试") {
   if (err instanceof ApiError) {
     if (err.offline) return err.message;
+    if (isEdgeTooOld(err)) return "场边程序版本过旧，请更新";
     return (
       ERROR_TEXT_BY_NAME[edgeErrorName(err)] || ERROR_TEXT[err.code] || err.message || fallback
     );

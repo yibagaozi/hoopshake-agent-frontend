@@ -91,6 +91,12 @@ const brief = computed(() => ({
       }"
     >
       <!-- 顶栏 -->
+      <!-- 本地视频模拟：大屏上也要让人一眼看出不是现场画面 -->
+      <div v-if="edge.simulation" class="sim-bar">
+        当前播放本地视频，不是摄像头画面
+        <span v-for="f in edge.simulation.files" :key="f.camId + f.name">{{ f.camId ? f.camId + " " : "" }}{{ f.name }}</span>
+      </div>
+
       <header class="top">
         <div class="lhs">
           <AppLogo :size="30" />
@@ -271,6 +277,23 @@ const brief = computed(() => ({
 }
 
 /* ---- 顶栏 ---- */
+.sim-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  background: #ff6a2c;
+  color: #fff;
+  font-size: 18px;
+  font-weight: 700;
+  padding: 10px 24px;
+  border-radius: 14px;
+  margin-bottom: 14px;
+}
+.sim-bar span {
+  font: 500 14px/1.2 var(--mono);
+  opacity: 0.9;
+}
 .top {
   height: 78px;
   flex: none;

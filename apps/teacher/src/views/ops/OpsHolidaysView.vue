@@ -47,6 +47,14 @@ const counts = computed(() => ({
   workday: days.value.filter((d) => d.kind === 'WORKDAY').length,
 }))
 
+/** 最近一次保存的结果，常驻显示 */
+const lastResult = ref('')
+const dayWeekday = (d) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(d || '')
+  if (!m) return ''
+  return '周' + '日一二三四五六'[new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getDay()]
+}
+
 function resultText(r) {
   if (!r) return '已保存'
   return `改动 ${r.changedDays ?? 0} 天，重新同步了 ${r.lessonsResynced ?? 0} 门课的课次`
@@ -96,7 +104,8 @@ async function saveOne() {
       source: 'manual',
       // 单条一定不带 replaceYear，否则这一年其他日子全被删掉
     })
-    toast.ok(resultText(r))
+    lastResult.value = resultText(r)
+    toast.ok(lastResult.value)
     oneOpen.value = false
     if (o.day.slice(0, 4) !== String(year.value)) year.value = Number(o.day.slice(0, 4))
     load()
@@ -188,7 +197,8 @@ async function doBulk() {
       source: bulkSource.value.trim() || 'import',
       ...(bulkReplace.value ? { replaceYear: Number(bulkYears.value[0]) } : {}),
     })
-    toast.ok(resultText(r))
+    lastResult.value = resultText(r)
+    toast.ok(lastResult.value)
     bulkOpen.value = false
     bulkText.value = ''
     year.value = Number(bulkYears.value[0])
@@ -208,7 +218,7 @@ onMounted(load)
     <div class="main-head">
       <div>
         <h2 class="page-title">节假日</h2>
-        <p class="page-sub">放假日周期课自动停课；调休上班日按指定星期的课表上课。改动后相关课程的课次会自动重排。</p>
+        <p class="page-sub">国务院办公厅通常在每年 11 月前后公布次年节假日安排，公布后请在此导入。</p>
       </div>
       <div style="display: flex; gap: 10px">
         <button class="btn" @click="bulkOpen = true">批量导入</button>
@@ -224,7 +234,10 @@ onMounted(load)
           {{ y }} 年
         </button>
       </div>
-      <span class="cnt">放假 {{ counts.holiday }} 天 · 调休上班 {{ counts.workday }} 天</span>
+      <span class="cnt">
+        放假 {{ counts.holiday }} 天 · 调休上班 {{ counts.workday }} 天
+        <b v-if="lastResult" class="res">{{ lastResult }}</b>
+      </span>
     </div>
 
     <div class="content">
@@ -232,16 +245,17 @@ onMounted(load)
         <div v-if="loading" style="padding: 20px 24px">
           <div v-for="i in 4" :key="i" class="skeleton" style="height: 34px; margin-bottom: 10px"></div>
         </div>
-        <div v-else-if="!days.length" class="empty-hint">{{ year }} 年还没有节假日数据，用「批量导入」一次填完。</div>
-        <div v-else class="gtable" style="--cols: 1.3fr 0.9fr 1.4fr 1.3fr 0.9fr 1fr">
-          <div class="thead"><span>日期</span><span>类型</span><span>名称</span><span>当天课表</span><span>来源</span><span></span></div>
+        <div v-else-if="!days.length" class="empty-hint">{{ year }} 年还没有节假日数据</div>
+        <div v-else class="gtable" style="--cols: 1.1fr 0.6fr 0.9fr 1.4fr 1.3fr 0.9fr 1fr">
+          <div class="thead"><span>日期</span><span>星期</span><span>类型</span><span>名称</span><span>按周几上课</span><span>来源</span><span></span></div>
           <div v-for="d in days" :key="d.day" class="trow">
-            <span class="mono">{{ plainDateCn(d.day) }}</span>
+            <span class="mono">{{ plainDate(d.day) }}</span>
+            <span>{{ dayWeekday(d.day) }}</span>
             <span><span class="pill" :class="d.kind === 'HOLIDAY' ? 'danger' : 'info'">{{ HOLIDAY_KIND[d.kind] || d.kind }}</span></span>
             <span>{{ d.name || '—' }}</span>
             <span class="sm">
               <template v-if="d.kind === 'HOLIDAY'">停课</template>
-              <template v-else-if="d.followsWeekday">按{{ weekdayLabel(d.followsWeekday) }}的课上</template>
+              <template v-else-if="d.followsWeekday">{{ weekdayLabel(d.followsWeekday) }}</template>
               <template v-else>不上课</template>
             </span>
             <span class="sm">{{ d.source || '—' }}</span>
@@ -297,15 +311,24 @@ onMounted(load)
     </Modal>
 
     <Modal :open="bulkOpen" title="批量导入节假日" :width="640" @close="bulkOpen = false">
-      <div class="hint" style="margin-top: 0">
-        每行一天：<code>日期 类型 名称 [按周几]</code>，类型写「放假」或「上班」。<br />
-        <code>2027-01-01 放假 元旦</code>　<code>2027-02-07 上班 春节调休 周五</code>
+      <textarea
+        v-model="bulkText"
+        class="txt"
+        rows="7"
+        style="font-family: var(--mono); font-size: 13px"
+        placeholder="日期,类型,名称,按周几上课&#10;2027-01-01,放假,元旦&#10;2027-02-07,上班,春节调休,周五"
+      />
+      <div v-if="parsed.ok.length" class="pv-tbl">
+        <div class="pv-h"><span>日期</span><span>星期</span><span>类型</span><span>名称</span><span>按周几上课</span></div>
+        <div v-for="x in parsed.ok" :key="x.day" class="pv-r">
+          <span class="mono">{{ x.day }}</span>
+          <span>{{ dayWeekday(x.day) }}</span>
+          <span>{{ HOLIDAY_KIND[x.kind] }}</span>
+          <span>{{ x.name || '—' }}</span>
+          <span>{{ x.followsWeekday ? weekdayLabel(x.followsWeekday) : '—' }}</span>
+        </div>
       </div>
-      <textarea v-model="bulkText" class="txt" rows="9" style="margin-top: 12px; font-family: var(--mono); font-size: 13px" />
-      <div class="parse">
-        识别 {{ parsed.ok.length }} 行
-        <template v-if="parsed.bad.length"> · <b class="bad">{{ parsed.bad.length }} 行格式不对</b></template>
-      </div>
+      <div v-if="parsed.bad.length" class="parse"><b class="bad">{{ parsed.bad.length }} 行格式不对</b></div>
       <div v-if="parsed.bad.length" class="bad-list">
         <div v-for="b in parsed.bad.slice(0, 5)" :key="b">{{ b }}</div>
       </div>
@@ -315,7 +338,7 @@ onMounted(load)
       </div>
       <label class="replace">
         <input v-model="bulkReplace" type="checkbox" />
-        替换整年：{{ bulkYears.length === 1 ? bulkYears[0] + ' 年' : '这一年' }}里本次没写的日期全部删除
+        整年替换
       </label>
       <!-- replaceYear 会删数据，必须把要删的日子摆出来 -->
       <div v-if="bulkReplace" class="warn">
@@ -324,7 +347,7 @@ onMounted(load)
           将删除 {{ bulkYears[0] }} 年本次没写的所有日期（当前页面显示的是 {{ year }} 年，先切过去核对）。
         </template>
         <template v-else-if="willDelete.length">
-          将删除 {{ willDelete.length }} 天：
+          该年里本次未提供的日期会被删除，共 {{ willDelete.length }} 天：
           {{ willDelete.slice(0, 6).map((d) => plainDateCn(d.day) + (d.name ? ' ' + d.name : '')).join('、') }}
           <template v-if="willDelete.length > 6"> 等</template>
         </template>
@@ -341,6 +364,36 @@ onMounted(load)
 </template>
 
 <style scoped>
+.res {
+  margin-left: 12px;
+  color: var(--ok-deep, #1f9d55);
+  font-weight: 600;
+}
+.pv-tbl {
+  margin-top: 10px;
+  max-height: 220px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 13px;
+}
+.pv-h,
+.pv-r {
+  display: grid;
+  grid-template-columns: 1.2fr 0.6fr 0.8fr 1.4fr 1fr;
+  gap: 8px;
+  padding: 6px 12px;
+}
+.pv-h {
+  position: sticky;
+  top: 0;
+  background: var(--fill-1, #f5f5f7);
+  color: var(--ink-4);
+  font-size: 12px;
+}
+.pv-r + .pv-r {
+  border-top: 1px solid var(--line);
+}
 .cnt {
   font-size: 13px;
   color: var(--gray);

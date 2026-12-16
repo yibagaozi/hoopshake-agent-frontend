@@ -130,7 +130,7 @@ onMounted(async () => {
           <div class="panel" style="padding: 22px 24px">
             <div class="pt">常见问题分布 · 全班</div>
             <div class="ps">按检查点触发次数</div>
-            <div v-if="!bars.length" class="empty-hint">本课没有检查点记录</div>
+            <div v-if="!bars.length" class="empty-hint">本节课没有检查点记录</div>
             <div v-else class="chart">
               <div v-for="b in bars" :key="b.checkpointId" class="col">
                 <div class="plot" :style="{ height: PLOT_H + 'px' }">
@@ -144,7 +144,7 @@ onMounted(async () => {
           <div class="panel" style="padding: 22px 24px">
             <div class="pt" style="margin-bottom: 18px">安全提醒</div>
             <div v-if="!(data.safetyAlerts || []).length" class="safe-ok">
-              <span class="dot-ok"></span>本课无安全提醒
+              <span class="dot-ok"></span>本节课无安全提醒
             </div>
             <div class="alerts">
               <div v-for="a in data.safetyAlerts" :key="a.feedbackId" class="arow">

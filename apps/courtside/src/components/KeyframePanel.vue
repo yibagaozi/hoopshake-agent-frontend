@@ -20,8 +20,6 @@ const EDGES = [
 ];
 const MIN_SCORE = 0.2;
 
-/** 腕角目前没有意义：17 点骨架没有手部关键点，恒为 180° 左右，压腕标注总是达标 */
-const WRIST = new Set([9, 10]);
 
 const STATUS = {
   OK: { text: "达标", cls: "ok" },
@@ -54,7 +52,6 @@ const frames = computed(() =>
     const joints = pts ? pts.map((p, j) => ({ j, x: p[0], y: p[1], on: ok(p) })).filter((p) => p.on && p.j >= 5) : [];
     const marks = (k.highlights || []).map((h) => {
       const p = pts && Number.isInteger(h.jointIndex) ? pts[h.jointIndex] : null;
-      const wrist = WRIST.has(h.jointIndex);
       const st = STATUS[h.status] || STATUS.UNKNOWN;
       const range =
         h.min !== null && h.min !== undefined && h.max !== null && h.max !== undefined
@@ -68,9 +65,8 @@ const frames = computed(() =>
         ...h,
         x: p && ok(p) ? clamp(p[0]) : null,
         y: p && ok(p) ? clamp(p[1]) : null,
-        wrist,
-        cls: wrist ? "na" : st.cls,
-        statusText: wrist ? "参考" : st.text,
+        cls: h.safety && h.status !== "OK" ? "warn" : st.cls,
+        statusText: st.text,
         valueText: h.value === null || h.value === undefined ? "—" : `${h.value}${h.unit || ""}`,
         range: range ? `${range}${h.unit || ""}` : "",
       };
@@ -99,7 +95,6 @@ function clamp(v) {
 /** 名单里有学号的显示姓名，没绑的 displayName 是当堂编号 */
 const who = computed(() => props.data?.displayName || props.data?.studentLocalId || "未识别");
 const made = computed(() => (props.data?.made === true ? "命中" : props.data?.made === false ? "未中" : ""));
-const anyWrist = computed(() => frames.value.some((f) => f.marks.some((m) => m.wrist)));
 </script>
 
 <template>
@@ -163,9 +158,6 @@ const anyWrist = computed(() => frames.value.some((f) => f.marks.some((m) => m.w
       </div>
     </div>
 
-    <div class="kf-foot">
-      关键帧仅作展示，数值可能和提示差几度，以提示为准<template v-if="anyWrist">；腕角暂不准确，仅供参考</template>。
-    </div>
   </div>
 </template>
 
@@ -288,6 +280,15 @@ const anyWrist = computed(() => frames.value.some((f) => f.marks.some((m) => m.w
   --mc: #8a8a8e;
   color: var(--mc);
 }
+/* 安全类检查点用告警色 */
+.mark.warn {
+  --mc: #ff6a2c;
+  color: var(--mc);
+}
+.mark.safety {
+  --mc: #ff6a2c;
+  color: var(--mc);
+}
 .mark.safety .ring {
   border-style: double;
   border-width: 4px;
@@ -337,6 +338,9 @@ const anyWrist = computed(() => frames.value.some((f) => f.marks.some((m) => m.w
 }
 .kl.na {
   color: var(--ink-5);
+}
+.kl.warn {
+  color: var(--brand-deep);
 }
 .kl-name {
   color: var(--ink-2);

@@ -104,7 +104,7 @@ onMounted(load)
         <div v-if="loading" style="padding: 20px 24px">
           <div v-for="i in 3" :key="i" class="skeleton" style="height: 36px; margin-bottom: 10px"></div>
         </div>
-        <div v-else-if="!sorted.length" class="empty-hint">还没有学期。周期课要先有学期才能建。</div>
+        <div v-else-if="!sorted.length" class="empty-hint">还没有学期</div>
         <div v-else class="gtable" style="--cols: 1.6fr 1.2fr 1.2fr 0.8fr 1fr">
           <div class="thead"><span>名称</span><span>开始</span><span>结束</span><span>状态</span><span></span></div>
           <div v-for="t in sorted" :key="t.termId" class="trow">
@@ -136,7 +136,7 @@ onMounted(load)
           <input v-model="form.endDate" class="txt" type="date" />
         </div>
       </div>
-      <div v-if="editing" class="hint">改起止日期会让该学期下周期课的课次重新展开，已上过的课次不受影响。</div>
+      <div v-if="editing" class="hint">起止日期与学期一致的周期课会随之调整</div>
       <template #foot>
         <button class="btn" @click="editOpen = false">取消</button>
         <button class="btn primary" :disabled="saving" @click="save">{{ saving ? '保存中…' : '保存' }}</button>

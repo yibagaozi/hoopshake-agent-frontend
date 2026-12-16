@@ -12,6 +12,8 @@ import {
   num,
   opsApi,
   opsTelemetryApi,
+  PROCESS_TYPE,
+  processTypeLabel,
   RUN_STATUS_ACTIVE,
   RUN_STATUS_FAILED,
   runStatusLabel,
@@ -275,6 +277,7 @@ const runQuick = computed(() =>
 /* ---------- 明细：列表里的行不一定带全字段，打开时补拉详情 ---------- */
 const detailLoading = ref(false)
 const runLogs = ref([])
+const runLogCounts = ref(null)
 
 /*
  * 用序号判断「回来的详情是不是还属于当前打开的这条」。
@@ -288,6 +291,7 @@ async function openDetail(row, kind) {
   detail.value = row
   detailKind.value = kind
   runLogs.value = []
+  runLogCounts.value = null
   detailLoading.value = true
   try {
     if (kind === 'log') {
@@ -302,6 +306,8 @@ async function openDetail(row, kind) {
         const run = full.run || full
         detail.value = { ...row, ...run }
         runLogs.value = full.recentLogs || full.logs || []
+        const lc = full.logCounts || full.levelCounts || run.logCounts || null
+        runLogCounts.value = Array.isArray(lc) ? Object.fromEntries(lc.map((x) => [x.level, x.count])) : lc
       }
     }
   } catch {
@@ -455,7 +461,7 @@ onMounted(() => {
               </div>
               <div v-for="r in summary.latestRuns" :key="r.runId" class="trow" @click="openDetail(r, 'run')">
                 <span class="two">
-                  <b>{{ r.processName || r.processType || r.runId }}</b>
+                  <b>{{ r.processName || processTypeLabel(r.processType) || r.runId }}</b>
                   <i>{{ r.runId }}</i>
                 </span>
                 <span><span class="pill" :class="runTone(r)" :title="runIsStale(r) ? '设备已离线，这个进程最后报的是运行中，之后没再更新' : ''">{{ runLabel(r) }}</span></span>
@@ -467,20 +473,20 @@ onMounted(() => {
           </div>
 
           <!-- 按设备统计（summary 新增；老后端没有就不显示） -->
-          <template v-if="(summary?.byDevice || summary?.devices || []).length">
+          <template v-if="(summary?.byEdge || summary?.byDevice || summary?.devices || []).length">
             <div class="sec-label" style="margin-top: 24px">按设备</div>
             <div class="panel" style="overflow: hidden">
               <div class="gtable" style="--cols: 1.6fr 0.8fr 0.8fr 0.8fr 0.8fr 1.2fr">
                 <div class="thead">
                   <span>设备</span><span>错误</span><span>告警</span><span>失败运行</span><span>运行中</span><span>最近上报</span>
                 </div>
-                <div v-for="d in summary.byDevice || summary.devices" :key="d.edgeId || d.deviceId" class="trow">
+                <div v-for="d in summary.byEdge || summary.byDevice || summary.devices" :key="d.edgeId || d.deviceId" class="trow">
                   <span class="mono sm">{{ d.edgeId || d.deviceId }}</span>
                   <span class="mono" :class="{ bad: (d.errorLogs ?? d.errors) > 0 }">{{ num(d.errorLogs ?? d.errors) }}</span>
                   <span class="mono">{{ num(d.warnLogs ?? d.warns) }}</span>
                   <span class="mono" :class="{ bad: d.failedRuns > 0 }">{{ num(d.failedRuns) }}</span>
-                  <span class="mono">{{ num(d.runningRuns) }}</span>
-                  <span class="mono sm">{{ d.lastReportedAt || d.lastSeenAt ? fmtDateTime(d.lastReportedAt || d.lastSeenAt) : '—' }}</span>
+                  <span class="mono">{{ num(d.activeRuns ?? d.runningRuns) }}</span>
+                  <span class="mono sm">{{ d.lastTelemetryAt || d.lastReportedAt || d.lastSeenAt ? fmtDateTime(d.lastTelemetryAt || d.lastReportedAt || d.lastSeenAt) : '—' }}</span>
                 </div>
               </div>
             </div>
@@ -509,9 +515,11 @@ onMounted(() => {
               <div class="top-mid">
                 <div class="er-msg">{{ e.message || e.errorMessage || e.errorClass || '—' }}</div>
                 <div class="top-sub mono">
+                  <template v-if="e.processType">{{ processTypeLabel(e.processType) }} · </template>
                   <template v-if="e.errorClass">{{ e.errorClass }} · </template>
                   {{ e.source || e.logger || '' }}
                   <template v-if="e.edgeCount || e.devices"> · {{ e.edgeCount || e.devices }} 台设备</template>
+                  <template v-if="e.firstAt || e.firstOccurredAt"> · 首次 {{ fmtDateTime(e.firstAt || e.firstOccurredAt) }}</template>
                   <template v-if="e.lastAt || e.lastOccurredAt"> · 最近 {{ fmtDateTime(e.lastAt || e.lastOccurredAt) }}</template>
                 </div>
               </div>
@@ -675,7 +683,12 @@ onMounted(() => {
             <label class="f"><span>起</span><input v-model="runQ.from" type="datetime-local" class="f-in" /></label>
             <label class="f"><span>止</span><input v-model="runQ.to" type="datetime-local" class="f-in" /></label>
             <template v-if="advOpen">
-              <label class="f"><span>进程类型</span><input v-model="runQ.processType" class="f-in" /></label>
+              <label class="f"><span>进程类型</span>
+                <select v-model="runQ.processType" class="f-in">
+                  <option value="">全部</option>
+                  <option v-for="(l, k) in PROCESS_TYPE" :key="k" :value="k">{{ l }}</option>
+                </select>
+              </label>
               <label class="f"><span>进程名</span><input v-model="runQ.processName" class="f-in" /></label>
             </template>
           </div>
@@ -701,7 +714,8 @@ onMounted(() => {
             </div>
             <div v-for="r in runs.rows" :key="r.runId" class="trow" @click="openDetail(r, 'run')">
               <span class="two">
-                <b class="sm">{{ r.processName || r.processType || '—' }}</b>
+                <b class="sm">{{ r.processName || processTypeLabel(r.processType) || '—' }}</b>
+                <i v-if="r.processName && r.processType">{{ processTypeLabel(r.processType) }}</i>
                 <i>{{ r.runId }}</i>
               </span>
               <span><span class="pill" :class="runTone(r)" :title="runIsStale(r) ? '设备已离线，这个进程最后报的是运行中，之后没再更新' : ''">{{ runLabel(r) }}</span></span>
@@ -785,6 +799,11 @@ onMounted(() => {
           <span>结束</span><b class="mono">{{ detail.finishedAt ? fmtDateTime(detail.finishedAt) : '仍在运行' }}</b>
           <span>退出码</span><b class="mono">{{ detail.exitCode ?? '—' }}</b>
           <span>重启次数</span><b class="mono">{{ num(detail.restartCount) }}</b>
+          <template v-if="detail.processType"><span>进程类型</span><b>{{ processTypeLabel(detail.processType) }}</b></template>
+          <template v-if="kvRows(runLogCounts).length">
+            <span>日志条数</span>
+            <b class="mono">{{ kvRows(runLogCounts).map((x) => `${x.k} ${x.v}`).join(' · ') }}</b>
+          </template>
         </div>
         <template v-if="detail.command">
           <div class="sec-label" style="margin-top: 18px">启动命令</div>

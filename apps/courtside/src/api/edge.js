@@ -124,6 +124,24 @@ export const keepSession = (sessionId, keep) =>
     method: "PUT",
   });
 
+/* ---------- 视频来源（增量包 H）：用本地视频代替摄像头 ---------- */
+
+/** {mode: DEVICE | FILE, available, ...}。available=false 或 50334 时整块不显示 */
+export const getCaptureSource = () => get("/capture/source");
+
+/** 分组 [{name, files, complete}]，不完整的分组缺某些机位 */
+export const getCaptureVideos = () => get("/capture/videos");
+
+/**
+ * 改用本地视频。body 二选一：{group} 或逐机位 {files}；
+ * 可选 startSeconds、transcode、loop。录制或暂停中返回 40910。
+ */
+export const useCaptureVideos = (body) =>
+  request(`${BASE}/capture/source`, { method: "PUT", body });
+
+/** 切回摄像头 */
+export const useCaptureDevice = () => del("/capture/source");
+
 /* ---------- 待上传队列（增量包 D） ---------- */
 
 /** {enabled, pending, delivered, dead, dropped, consecutiveFailures, nextAttemptAt, lastError} */

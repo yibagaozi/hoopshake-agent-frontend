@@ -44,6 +44,14 @@ onUnmounted(() => edge.disconnect());
       {{ edge.lastError }}
     </div>
 
+    <!-- 本地视频模拟：画面不是摄像头，必须醒目 -->
+    <div v-if="edge.simulation" class="banner sim">
+      当前播放本地视频，不是摄像头画面
+      <span v-for="f in edge.simulation.files" :key="f.camId + f.name" class="b-err">
+        {{ f.camId ? f.camId + " " : "" }}{{ f.name }}
+      </span>
+    </div>
+
     <!-- 待上传（增量包 D）：云端连不上时数据先存本机，要让老师知道没丢 -->
     <div v-if="outboxNote" class="banner" :class="outboxNote.tone">
       {{ outboxNote.text }}
@@ -78,6 +86,11 @@ onUnmounted(() => edge.disconnect());
   padding: 9px 24px;
 }
 
+.banner.sim {
+  background: #2b2f36;
+  border-bottom-color: #2b2f36;
+  color: #ffb27a;
+}
 .banner.warn {
   background: var(--brand-bg-2);
   border-bottom-color: var(--brand-line);

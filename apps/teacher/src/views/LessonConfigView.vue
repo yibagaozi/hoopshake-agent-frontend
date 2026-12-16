@@ -14,7 +14,9 @@ import {
   toLocalInput,
   vocabulary,
   isWeekly,
+  pageItems,
   plainDate,
+  todayPlain,
   weekdayLabel,
 } from '@hoopshake/core'
 import { toast } from '../toast.js'
@@ -32,6 +34,8 @@ const form = ref({
   scheduledAt: '',
   durationMinutes: null,
   // 周期课的排课字段（增量包 B）
+  scheduleType: 'ONCE',
+  termId: '',
   weekday: 1,
   startTime: '',
   startDate: '',
@@ -40,8 +44,31 @@ const form = ref({
   enabledCheckpoints: [],
 })
 
-/** 上课方式开课后不能切换（后端 40910），所以这里只按现状显示对应的排课字段 */
-const weekly = computed(() => isWeekly(lesson.value))
+/** 表单里选的上课方式；开课后不能切换（后端 40910） */
+const weekly = computed(() => form.value.scheduleType === 'WEEKLY')
+const typeLocked = computed(() => lesson.value?.status !== 'PLANNED')
+
+const terms = ref([])
+async function loadTerms() {
+  if (terms.value.length) return
+  try {
+    terms.value = pageItems(await lessonApi.terms())
+  } catch {
+    terms.value = []
+  }
+}
+function setType(t) {
+  if (typeLocked.value || !editable.value) return
+  form.value.scheduleType = t
+  if (t === 'WEEKLY') {
+    loadTerms().then(() => {
+      if (form.value.termId || !terms.value.length) return
+      const d = todayPlain()
+      const cur = terms.value.find((x) => x.startDate <= d && x.endDate >= d) || terms.value.find((x) => x.endDate >= d) || terms.value[0]
+      form.value.termId = cur.termId
+    })
+  }
+}
 
 /**
  * 动作与检查点的候选项全部来自 GET /api/meta/vocabulary。
@@ -56,7 +83,10 @@ async function refreshVocabulary() {
   vocab.value = await loadVocabulary()
 }
 
-const editable = computed(() => lesson.value?.status === 'PLANNED')
+/** 单次课：未开课可改；周期课：没结课都能改 */
+const editable = computed(() =>
+  isWeekly(lesson.value) ? lesson.value?.status !== 'FINISHED' : lesson.value?.status === 'PLANNED'
+)
 
 const actionOptions = computed(() => actionVocab(vocab.value))
 
@@ -114,6 +144,8 @@ async function load() {
       gradeBand: l.gradeBand || '',
       scheduledAt: toLocalInput(l.scheduledAt),
       durationMinutes: l.durationMinutes ?? null,
+      scheduleType: isWeekly(l) ? 'WEEKLY' : 'ONCE',
+      termId: l.termId || '',
       weekday: l.weekday || 1,
       startTime: l.startTime || '',
       // 纯日期，原样放进 <input type=date>，不走时区换算
@@ -129,7 +161,7 @@ async function load() {
 
 async function save() {
   if (!editable.value) {
-    toast('仅未开课状态可修改配置')
+    toast('当前状态不能修改')
     return
   }
   const f = form.value
@@ -140,6 +172,17 @@ async function save() {
   if (!f.actionTypes.length) {
     toast('请至少保留一个训练动作')
     return
+  }
+  if (weekly.value) {
+    if (!f.termId) {
+      toast(terms.value.length ? '请选择学期' : '请先由管理员创建学期')
+      return
+    }
+    if (!f.startTime) {
+      toast('请填写开始时间')
+      return
+    }
+    if (isWeekly(lesson.value) && lesson.value.status !== 'PLANNED' && !window.confirm('修改只影响今天及以后、还没有录制的课次')) return
   }
   saving.value = true
   try {
@@ -152,7 +195,7 @@ async function save() {
       ...(weekly.value
         ? {
             scheduleType: 'WEEKLY',
-            termId: lesson.value.termId,
+            termId: f.termId,
             weekday: Number(f.weekday),
             startTime: f.startTime,
             startDate: f.startDate || undefined,
@@ -202,7 +245,7 @@ onMounted(() => {
 
     <div class="content">
       <div v-if="lesson && !editable" class="wip-banner" style="margin-bottom: 20px">
-        课程已{{ lesson.status === 'ONGOING' ? '开课' : '结课' }}，配置为只读（仅未开课状态可修改）。
+        课程已{{ lesson.status === 'ONGOING' ? '开课' : '结课' }}，配置为只读。
       </div>
 
       <div class="cfg-grid">
@@ -223,7 +266,22 @@ onMounted(() => {
                 <span class="k">年级段</span>
                 <input v-model="form.gradeBand" class="inline-input" placeholder="未设置" :disabled="!editable" />
               </div>
+              <div class="cfg-row">
+                <span class="k">上课方式</span>
+                <span class="type-seg" :class="{ locked: typeLocked || !editable }" :title="typeLocked ? '已开课，不能切换上课方式' : ''">
+                  <button :class="{ on: !weekly }" :disabled="typeLocked || !editable" @click="setType('ONCE')">单次课</button>
+                  <button :class="{ on: weekly }" :disabled="typeLocked || !editable" @click="setType('WEEKLY')">每周固定时间</button>
+                </span>
+              </div>
+              <div v-if="typeLocked && editable" class="cfg-note">已开课，不能切换上课方式</div>
               <template v-if="weekly">
+                <div v-if="!isWeekly(lesson)" class="cfg-row">
+                  <span class="k">学期</span>
+                  <select v-model="form.termId" class="inline-input">
+                    <option value="" disabled>{{ terms.length ? '选择学期' : '请先由管理员创建学期' }}</option>
+                    <option v-for="t in terms" :key="t.termId" :value="t.termId">{{ t.name }}</option>
+                  </select>
+                </div>
                 <div class="cfg-row">
                   <span class="k">每周</span>
                   <select v-model.number="form.weekday" class="inline-input" :disabled="!editable">
@@ -339,6 +397,34 @@ onMounted(() => {
   .cfg-grid {
     grid-template-columns: 1fr;
   }
+}
+.type-seg {
+  display: inline-flex;
+  background: var(--fill-2);
+  border-radius: 10px;
+  padding: 3px;
+  gap: 3px;
+}
+.type-seg button {
+  font-size: 13px;
+  color: var(--ink-3);
+  border-radius: 8px;
+  padding: 5px 12px;
+}
+.type-seg button.on {
+  background: #fff;
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+.type-seg.locked button:not(.on) {
+  opacity: 0.4;
+}
+.cfg-note {
+  font-size: 12px;
+  color: var(--ink-5);
+  padding: 6px 18px;
+  border-bottom: 1px solid var(--line);
 }
 .cfg-row {
   display: flex;

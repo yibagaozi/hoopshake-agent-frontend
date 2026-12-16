@@ -117,6 +117,23 @@ export const useEdgeStore = defineStore("edge", () => {
   const recording = computed(() => sessionState.value === "RECORDING");
   const paused = computed(() => sessionState.value === "PAUSED");
   const hasLesson = computed(() => !!lesson.value?.lessonId);
+  /**
+   * 正在用本地视频代替摄像头（增量包 H）：/local/state 的 capture.simulation 存在即是。
+   * 返回各路正在播的视频 [{camId, file}]，没有模拟时为 null。
+   */
+  const simulation = computed(() => {
+    const sim = capture.value?.simulation;
+    if (!sim) return null;
+    const files = sim.files || sim.cameras || sim;
+    const list = Array.isArray(files)
+      ? files.map((f) => (typeof f === "string" ? { camId: "", file: f } : { camId: f.camId || f.camera || "", file: f.file || f.path || f.video || "" }))
+      : typeof files === "object"
+        ? Object.entries(files)
+            .filter(([, v]) => typeof v === "string" || v?.file || v?.path)
+            .map(([camId, v]) => ({ camId, file: typeof v === "string" ? v : v.file || v.path }))
+        : [];
+    return { group: sim.group || "", files: list.map((x) => ({ ...x, name: String(x.file).replace(/\\/g, "/").split("/").pop() })) };
+  });
   /** 状态条等处显示的课程名：有名字用名字，没有就退到 id 的前 8 位，绝不显示空白 */
   const lessonLabel = computed(() => {
     const l = lesson.value;
@@ -584,7 +601,7 @@ export const useEdgeStore = defineStore("edge", () => {
     pendingBinds, mergePendingBinds, clearPendingBind, clearAllPendingBinds,
     wsStatus, lastError, now,
     wsLog, wsStats, wsChannel, wsDropped, clearWsLog,
-    sessionState, recording, paused, hasLesson, lessonLabel,
+    sessionState, recording, paused, hasLesson, lessonLabel, simulation,
     elapsedSeconds, recordElapsed,
     camerasHealthy, camerasTotal, camerasDegraded,
     cvAlive, poseAlive, mediamtxReady, ffmpegReady, anchorCamera,
