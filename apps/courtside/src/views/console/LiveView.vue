@@ -3,6 +3,7 @@
 import { computed, ref } from "vue";
 import { edgeErrText } from "@/api/http.js";
 import SkeletonFigure from "@/components/SkeletonFigure.vue";
+import KeyframePanel from "@/components/KeyframePanel.vue";
 import { useEdgeStore } from "@/stores/edge.js";
 import { useScreenStore } from "@/stores/screen.js";
 import { DISPLAY_VIEWS } from "@/stores/screen.js";
@@ -249,7 +250,9 @@ const cvText = computed(() => {
       </div>
 
       <div class="stage">
-        <SkeletonFigure :width="228" :height="290" tone="light" :annotation="annotation" />
+        <!-- 有关键帧就画真实帧 + 标注，没有（旧算法 / 空列表）退回示意图 -->
+        <KeyframePanel v-if="edge.hasKeyframes" :data="edge.keyframes" tone="light" :max-height="240" />
+        <SkeletonFigure v-else :width="228" :height="290" tone="light" :annotation="annotation" />
       </div>
 
       <div v-if="latestCue" class="cue-hero">

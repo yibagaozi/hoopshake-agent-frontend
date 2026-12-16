@@ -85,6 +85,10 @@ export const useEdgeStore = defineStore("edge", () => {
    * 按 studentLocalId 去重，绑定成功后从这里摘掉。
    */
   const pendingBinds = ref([]);
+  /** 最近一个动作的关键帧（actionKeyframes 的 payload） */
+  const keyframes = ref(null);
+  /** 有可画的关键帧才算有，否则界面退回示意图 */
+  const hasKeyframes = computed(() => (keyframes.value?.keyframes || []).length > 0);
 
   /* ---------- 连接与错误 ---------- */
   const wsStatus = ref("closed");
@@ -386,6 +390,12 @@ export const useEdgeStore = defineStore("edge", () => {
         actionFocus.value = payload;
         break;
 
+      // 出手关键帧（增量包 C）：每个动作一条。旧版算法不发这个事件，
+      // 界面就一直是示意图；keyframes 为空列表时也退回示意图
+      case "actionKeyframes":
+        keyframes.value = payload;
+        break;
+
       case "cue":
         cues.value = [payload, ...cues.value].slice(0, CUE_LIMIT);
         break;
@@ -406,6 +416,7 @@ export const useEdgeStore = defineStore("edge", () => {
         session.value = { ...(session.value || {}), ...payload };
         if (payload.state === "ENDED" || payload.state === "IDLE") {
           actionFocus.value = null;
+          keyframes.value = null;
         }
         break;
 
@@ -569,7 +580,7 @@ export const useEdgeStore = defineStore("edge", () => {
 
   return {
     edgeId, lesson, session, cameras, capture, disk, roster, record, services, cv,
-    actionFocus, cues, alerts, personCount, enrollEvent,
+    actionFocus, cues, alerts, personCount, enrollEvent, keyframes, hasKeyframes,
     pendingBinds, mergePendingBinds, clearPendingBind, clearAllPendingBinds,
     wsStatus, lastError, now,
     wsLog, wsStats, wsChannel, wsDropped, clearWsLog,

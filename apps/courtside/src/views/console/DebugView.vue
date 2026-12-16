@@ -17,6 +17,7 @@ const KNOWN_TYPES = [
   "cameraStatus",
   "sessionStatus",
   "enrollProgress",
+  "actionKeyframes",
 ];
 
 const filter = ref("");

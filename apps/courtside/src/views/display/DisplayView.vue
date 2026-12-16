@@ -3,6 +3,7 @@
 // 版面按设计稿的 1280×720 固定布局，再整体等比缩放铺满电视屏。
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import SkeletonFigure from "@/components/SkeletonFigure.vue";
+import KeyframePanel from "@/components/KeyframePanel.vue";
 import EnrollSkeleton from "@/components/EnrollSkeleton.vue";
 import AppLogo from "@/components/AppLogo.vue";
 import { useEdgeStore } from "@/stores/edge.js";
@@ -171,7 +172,14 @@ const brief = computed(() => ({
             </div>
           </div>
 
+          <KeyframePanel
+            v-if="edge.hasKeyframes"
+            :data="edge.keyframes"
+            :tone="dark ? 'dark' : 'light'"
+            :max-height="300"
+          />
           <SkeletonFigure
+            v-else
             :width="272"
             :height="344"
             :tone="dark ? 'dark' : 'light'"
